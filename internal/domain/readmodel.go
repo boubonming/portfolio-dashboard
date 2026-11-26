@@ -67,7 +67,9 @@ type CurrencyAllocation struct {
 
 type HoldingView struct {
 	LotID                  string    `json:"lot_id"`
+	InstrumentID           string    `json:"instrument_id"`
 	Symbol                 string    `json:"symbol"`
+	Exchange               *string   `json:"exchange"`
 	Name                   string    `json:"name,omitempty"`
 	Description            string    `json:"description,omitempty"`
 	Quantity               string    `json:"quantity"`

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { StrictMode } from 'react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import HoldingMutations, { calculateRowMenuPosition, validateHoldingMutationReceipt, validatePortfolioETag } from './HoldingMutations'
+import HoldingMutations, { calculateExactProduct, calculateRowMenuPosition, validateHoldingMutationReceipt, validatePortfolioETag } from './HoldingMutations'
 import { hasMatchingDeclaration, matchingStyleRules, installCommittedStyles } from './cssTestUtils'
 
 const holding = {
@@ -71,6 +71,38 @@ function expectMUIClasses(element: Element | null | undefined, ...classes: strin
 afterEach(() => cleanup())
 
 describe('HoldingMutations', () => {
+  it('calculates purchase cost basis with exact decimal strings and supported scale', () => {
+    expect(calculateExactProduct('12.5000', '10.00')).toBe('125.0000')
+    expect(calculateExactProduct('0.5', '0.2')).toBe('0.1')
+    expect(calculateExactProduct('1'.padEnd(40, '0'), '1')).toBe('1000000000000000000000000000000000000000')
+    expect(calculateExactProduct(`1.${'1'.repeat(18)}`, `1.${'2'.repeat(18)}`)).toMatch(/^1\./)
+    expect(calculateExactProduct(`1.${'1'.repeat(18)}`, `1.${'2'.repeat(19)}`)).toBeNull()
+  })
+
+  it('records a purchase from a recognizable existing lot using its immutable instrument identity', async () => {
+    const purchaseHolding = { ...holding, instrument_id: 'instrument-aaa', exchange: 'XNAS' }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/holdings') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body))
+        const key = new Headers(init.headers as HeadersInit).get('Idempotency-Key') || ''
+        return new Response(JSON.stringify({ ...receipt, idempotency_key: key, holding: { ...receipt.holding, holding_id: 'lot-purchase', instrument_id: body.instrument.instrument_id, symbol: 'AAA', quantity: body.quantity, unit_cost: body.unit_cost, cost_basis: body.cost_basis, currency: body.currency } }), { status: 201, headers: { ETag: '"portfolio-default-8"', 'Content-Type': 'application/json' } })
+      }
+      return new Response('{}', { status: 200, headers: { ETag: '"portfolio-default-8"' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<HoldingMutations {...baseProps()} holdings={[purchaseHolding]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add purchase' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Investment already held' }), { target: { value: 'lot-a' } })
+    fireEvent.change(screen.getByLabelText('Quantity (units)'), { target: { value: '1.5' } })
+    fireEvent.change(screen.getByLabelText(/Unit cost \(USD per unit\)/), { target: { value: '10.00' } })
+    expect(screen.getByText('15.00')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save purchase' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input, init]) => String(input).endsWith('/holdings') && init?.method === 'POST')).toBe(true))
+    const post = fetchMock.mock.calls.find(([input, init]) => String(input).endsWith('/holdings') && init?.method === 'POST')
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual(expect.objectContaining({ instrument: { instrument_id: 'instrument-aaa' }, quantity: '1.5', unit_cost: '10.00', cost_basis: '15.00', currency: 'USD' }))
+    expect(screen.getByRole('status').textContent).toContain('Purchase recorded')
+  })
+
   it('binds card controls and both portaled dialogs while excluding MUI mutation primitives', async () => {
     const removeStyles = installCommittedStyles()
     const fetchMock = vi.fn(() => new Promise<Response>(() => undefined))

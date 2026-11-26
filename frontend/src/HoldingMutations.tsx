@@ -31,6 +31,12 @@ type Draft = {
   accountId: string
   acquisitionDate: string
 }
+type PurchaseDraft = {
+  holdingId: string
+  quantity: string
+  unitCost: string
+  acquisitionDate: string
+}
 type ReceiptExpectation = {
   operation: HoldingMutationOperation
   portfolioId: string
@@ -41,6 +47,7 @@ type ReceiptExpectation = {
 }
 
 const emptyDraft = (): Draft => ({ mode: 'inline', instrumentId: '', symbol: '', instrumentCurrency: '', description: '', assetType: '', exchange: '', quantity: '', unitCost: '', costBasis: '', currency: '', accountId: '', acquisitionDate: '' })
+const emptyPurchaseDraft = (): PurchaseDraft => ({ holdingId: '', quantity: '', unitCost: '', acquisitionDate: '' })
 const receiptKeys = ['operation', 'result', 'holding', 'portfolio_revision', 'snapshot_state', 'current_snapshot_id', 'actor', 'audit_event_id', 'activity_event_id', 'idempotency_key']
 const holdingKeys = ['portfolio_id', 'holding_id', 'instrument_id', 'symbol', 'quantity', 'unit_cost', 'cost_basis', 'currency', 'account_id', 'acquisition_date', 'lifecycle', 'created_at', 'removed_at']
 const actorKeys = ['category', 'id', 'permissions']
@@ -113,6 +120,20 @@ function exactProductMatches(quantity: string, unitCost: string, costBasis: stri
   const product = q.digits * u.digits * (10n ** BigInt(targetScale - productScale))
   const cost = c.digits * (10n ** BigInt(targetScale - c.scale))
   return product === cost
+}
+
+/** Return the exact decimal product, preserving meaningful input scale. */
+export function calculateExactProduct(quantity: string, unitCost: string): string | null {
+  if (quantity.length > 40 || unitCost.length > 40 || !positiveQuantity(quantity) || !moneyPattern.test(unitCost)) return null
+  const q = decimalParts(quantity)
+  const u = decimalParts(unitCost)
+  const scale = q.scale + u.scale
+  if (scale > 36) return null
+  const digits = (q.digits * u.digits).toString()
+  const whole = scale === 0 ? digits : digits.length > scale ? digits.slice(0, -scale) : '0'
+  const fraction = scale === 0 ? '' : digits.padStart(scale, '0').slice(-scale).replace(/0+$/, '').padEnd(Math.max(q.scale, u.scale), '0')
+  const result = fraction ? `${whole}.${fraction}` : whole
+  return result.length <= 80 ? result : null
 }
 
 function randomIdempotencyKey() {
@@ -211,9 +232,10 @@ type Props = {
   children?: (renderHoldingActions: (holding: Holding) => ReactNode) => ReactNode
 }
 
-type Attempt = { operation: HoldingMutationOperation; sessionKey: string; portfolioId: string; scopeKey: string; targetSignature: string; key: string; body: string; etag: string; lotId?: string }
+type Attempt = { operation: HoldingMutationOperation; kind?: 'holding' | 'purchase'; sessionKey: string; portfolioId: string; scopeKey: string; targetSignature: string; key: string; body: string; etag: string; lotId?: string }
 type ConfirmedReceipt = {
   operation: HoldingMutationOperation
+  kind?: 'holding' | 'purchase'
   result: 'applied' | 'replayed'
   holding: Record<string, unknown>
   portfolioRevision: number
@@ -229,11 +251,14 @@ type AddContext = { sessionKey: string; portfolioId: string; scopeKey: string; o
 
 export default function HoldingMutations({ portfolioId, overviewETag, csrfToken, holdings, active, scopeKey, sessionKey = scopeKey, onRefresh, onUnauthorized, onShowReceiptHolding, memoryBoundaryNotice = '', visible = true, children }: Props) {
   const [formOpen, setFormOpen] = useState(false)
+  const [formKind, setFormKind] = useState<'holding' | 'purchase'>('holding')
   const [openMenuLotId, setOpenMenuLotId] = useState<string | null>(null)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const [archivePickerOpen, setArchivePickerOpen] = useState(false)
   const [selectedArchiveLotId, setSelectedArchiveLotId] = useState('')
   const [draft, setDraft] = useState(emptyDraft)
+  const [purchaseDraft, setPurchaseDraft] = useState(emptyPurchaseDraft)
+  const [purchaseSearch, setPurchaseSearch] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [archiveLot, setArchiveLot] = useState<Holding | null>(null)
   const [busy, setBusy] = useState(false)
@@ -565,8 +590,15 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
     instrumentId: 'instrument-id', symbol: 'symbol', instrumentCurrency: 'instrument-currency',
     description: 'description', assetType: 'asset-type', exchange: 'exchange', quantity: 'quantity',
     unitCost: 'unit-cost', costBasis: 'cost-basis', currency: 'holding-currency', accountId: 'account-id',
-    acquisitionDate: 'acquisition-date',
+    acquisitionDate: 'acquisition-date', purchaseHolding: 'purchase-holding', purchaseQuantity: 'purchase-quantity',
+    purchaseUnitCost: 'purchase-unit-cost', purchaseDate: 'purchase-date',
   }
+  const selectedPurchaseHolding = holdings.find((holding) => holding.lot_id === purchaseDraft.holdingId)
+  const normalizedPurchaseSearch = purchaseSearch.trim().toLowerCase()
+  const purchaseOptions = holdings.filter((holding) => !normalizedPurchaseSearch || holdingDisplayLabel(holding).toLowerCase().includes(normalizedPurchaseSearch))
+  const purchaseIdentityKey = (holding: Holding) => [holding.symbol, holding.description || holding.name || '', holding.exchange || '', holding.currency].join('|')
+  const ambiguousPurchaseKeys = new Set(holdings.map(purchaseIdentityKey).filter((key) => new Set(holdings.filter((holding) => purchaseIdentityKey(holding) === key && holding.instrument_id).map((holding) => holding.instrument_id)).size > 1))
+  const purchaseIdentityValid = Boolean(selectedPurchaseHolding?.instrument_id && /^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/.test(selectedPurchaseHolding.instrument_id) && /^[A-Z]{3}$/.test(selectedPurchaseHolding.currency))
   const hasUnresolvedAttempt = unresolved || unresolvedRef.current
   const setAttemptUnresolved = () => {
     unresolvedRef.current = true
@@ -590,6 +622,27 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
     if (busyRef.current || !isAuthorityCurrent() || hasUnresolvedAttempt) return
     setDraft((current) => ({ ...current, [field]: value }))
     setErrors((current) => { const next = { ...current }; delete next[field]; delete next.form; return next })
+  }
+  const updatePurchase = (field: keyof PurchaseDraft, value: string) => {
+    if (busyRef.current || !isAuthorityCurrent() || hasUnresolvedAttempt) return
+    setPurchaseDraft((current) => field === 'holdingId' ? ({ ...current, holdingId: value, unitCost: '' }) : ({ ...current, [field]: value }))
+    if (field === 'holdingId') {
+      const nextHolding = holdingsRef.current.find((holding) => holding.lot_id === value)
+      setStatus(nextHolding ? `Investment changed. Re-enter unit cost in ${nextHolding.currency}.` : '')
+    }
+    setErrors((current) => { const next = { ...current }; delete next[field === 'holdingId' ? 'purchaseHolding' : field === 'quantity' ? 'purchaseQuantity' : field === 'unitCost' ? 'purchaseUnitCost' : 'purchaseDate']; delete next.form; return next })
+  }
+
+  const validatePurchaseDraft = () => {
+    const next: Record<string, string> = {}
+    if (!selectedPurchaseHolding) next.purchaseHolding = holdings.length ? 'Choose an investment already held.' : 'No existing holdings are available. Add a holding first.'
+    else if (!purchaseIdentityValid) next.purchaseHolding = 'Investment identity unavailable. Reload holdings before continuing.'
+    else if (ambiguousPurchaseKeys.has(purchaseIdentityKey(selectedPurchaseHolding))) next.purchaseHolding = 'These investments cannot be distinguished safely. Do not guess; resolve their identity before recording a purchase.'
+    if (purchaseDraft.quantity.length > 40 || !positiveQuantity(purchaseDraft.quantity)) next.purchaseQuantity = 'Enter a quantity greater than 0 using a canonical decimal.'
+    if (purchaseDraft.unitCost.length > 40 || !moneyPattern.test(purchaseDraft.unitCost)) next.purchaseUnitCost = 'Enter a unit cost of 0 or more using a canonical decimal.'
+    if (purchaseIdentityValid && positiveQuantity(purchaseDraft.quantity) && moneyPattern.test(purchaseDraft.unitCost) && !calculateExactProduct(purchaseDraft.quantity, purchaseDraft.unitCost)) next.purchaseUnitCost = 'This purchase cannot be represented exactly within the supported precision. Nothing has been rounded or saved.'
+    if (purchaseDraft.acquisitionDate && (!datePattern.test(purchaseDraft.acquisitionDate) || !canonicalDate(purchaseDraft.acquisitionDate))) next.purchaseDate = 'Enter a real date as YYYY-MM-DD, or leave it blank.'
+    return next
   }
 
   const validateDraft = () => {
@@ -620,25 +673,30 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
     event.preventDefault()
     const context = addContextRef.current
     if (busyRef.current || !active || !context || context.sessionKey !== sessionKey || context.portfolioId !== portfolioId || context.scopeKey !== scopeKey) return
-    const nextErrors = validateDraft()
+    const isPurchase = formKind === 'purchase'
+    const nextErrors = isPurchase ? validatePurchaseDraft() : validateDraft()
     if (Object.keys(nextErrors).length) {
-      nextErrors.form = 'Fix the highlighted fields before creating the holding.'
+      nextErrors.form = isPurchase ? 'Check the highlighted purchase fields. Nothing was sent.' : 'Fix the highlighted fields before creating the holding.'
       const firstInvalidKey = Object.keys(nextErrors).find((key) => key !== 'form')
       document.getElementById((firstInvalidKey && validationFieldByKey[firstInvalidKey]) || 'holding-form-title')?.focus()
     }
     setErrors(nextErrors)
     setError('')
     if (Object.keys(nextErrors).length) return
-    const instrument = draft.mode === 'existing'
-      ? { instrument_id: draft.instrumentId }
-      : { symbol: draft.symbol, currency: draft.instrumentCurrency, ...(draft.description ? { description: draft.description } : {}), ...(draft.assetType ? { asset_type: draft.assetType } : {}), ...(draft.exchange ? { exchange: draft.exchange } : {}) }
-    const payload = { instrument, quantity: draft.quantity, unit_cost: draft.unitCost, cost_basis: draft.costBasis, currency: draft.currency, ...(draft.accountId ? { account_id: draft.accountId } : {}), ...(draft.acquisitionDate ? { acquisition_date: draft.acquisitionDate } : {}) }
+    const instrument = isPurchase
+      ? { instrument_id: selectedPurchaseHolding?.instrument_id as string }
+      : draft.mode === 'existing'
+        ? { instrument_id: draft.instrumentId }
+        : { symbol: draft.symbol, currency: draft.instrumentCurrency, ...(draft.description ? { description: draft.description } : {}), ...(draft.assetType ? { asset_type: draft.assetType } : {}), ...(draft.exchange ? { exchange: draft.exchange } : {}) }
+    const payload = isPurchase
+      ? { instrument, quantity: purchaseDraft.quantity, unit_cost: purchaseDraft.unitCost, cost_basis: calculateExactProduct(purchaseDraft.quantity, purchaseDraft.unitCost) as string, currency: selectedPurchaseHolding?.currency as string, ...(purchaseDraft.acquisitionDate ? { acquisition_date: purchaseDraft.acquisitionDate } : {}) }
+      : { instrument, quantity: draft.quantity, unit_cost: draft.unitCost, cost_basis: draft.costBasis, currency: draft.currency, ...(draft.accountId ? { account_id: draft.accountId } : {}), ...(draft.acquisitionDate ? { acquisition_date: draft.acquisitionDate } : {}) }
     const body = JSON.stringify(payload)
     const targetSignature = `${portfolioId}|${scopeKey}|create|${body}`
     const existingAttempt = createAttempt.current?.targetSignature === targetSignature ? createAttempt.current : null
     const etag = etagRef.current
-    if (!existingAttempt && (typeof etag !== 'string' || validatePortfolioETag(etag, portfolioId) === null)) { setError('No current overview revision is available. Reload the overview before adding a holding.'); return }
-    const attempt = existingAttempt || { operation: 'create' as const, sessionKey, portfolioId, scopeKey, targetSignature, key: randomIdempotencyKey(), body, etag: etag as string }
+    if (!existingAttempt && (typeof etag !== 'string' || validatePortfolioETag(etag, portfolioId) === null)) { setError('No current overview revision is available. Reload Holdings before saving this purchase.'); return }
+    const attempt = existingAttempt || { operation: 'create' as const, kind: isPurchase ? 'purchase' as const : 'holding' as const, sessionKey, portfolioId, scopeKey, targetSignature, key: randomIdempotencyKey(), body, etag: etag as string }
     createAttempt.current = attempt
     await submit('create', attempt, undefined, `/api/v1/portfolios/${encodeURIComponent(portfolioId)}/holdings`, 'POST', body)
   }
@@ -648,7 +706,7 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
     const generation = generationRef.current
     const controller = new AbortController()
     controllerRef.current = controller
-    busyRef.current = true; setBusy(true); setError(''); setStatus(operation === 'create' ? 'Creating holding…' : 'Archiving holding…')
+    busyRef.current = true; setBusy(true); setError(''); setStatus(operation === 'create' ? (attempt.kind === 'purchase' ? 'Saving purchase…' : 'Creating holding…') : 'Archiving holding…')
     const current = () => generation === generationRef.current && !controller.signal.aborted && activeRef.current && authorityRef.current.valid && !blockedRef.current && authorityRef.current.active === activeRef.current && authorityRef.current.sessionKey === sessionKey && authorityRef.current.sessionKey === attempt.sessionKey && activeRef.current && portfolioIdRef.current === portfolioId && authorityRef.current.portfolioId === portfolioId
     try {
       const response = await apiFetch(url, { method, body: attempt.body, signal: controller.signal, csrfToken, headers: { ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}), 'If-Match': attempt.etag, 'Idempotency-Key': attempt.key } })
@@ -697,7 +755,7 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
       validateHoldingMutationReceipt(receipt, { operation, portfolioId, idempotencyKey: attempt.key, body: attempt.body, lotId, responseETag: response.headers.get('ETag') || '' })
       const result = (receipt as { result: 'applied' | 'replayed' }).result
       receiptFocusRef.current = true
-      setConfirmedReceipt({ operation, result, holding: receipt.holding as Record<string, unknown>, portfolioRevision: receipt.portfolio_revision as number, snapshotState: receipt.snapshot_state as 'stale' | 'no_snapshot', auditEventId: receipt.audit_event_id as string, activityEventId: receipt.activity_event_id as string, idempotencyKey: receipt.idempotency_key as string })
+      setConfirmedReceipt({ operation, kind: attempt.kind, result, holding: receipt.holding as Record<string, unknown>, portfolioRevision: receipt.portfolio_revision as number, snapshotState: receipt.snapshot_state as 'stale' | 'no_snapshot', auditEventId: receipt.audit_event_id as string, activityEventId: receipt.activity_event_id as string, idempotencyKey: receipt.idempotency_key as string })
       if (operation === 'create') createAttempt.current = null
       else removeAttempt.current = null
       archiveAttemptLotRef.current = null
@@ -705,18 +763,26 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
       const receiptHolding = receipt.holding as Record<string, unknown>
       const receiptLotId = String(receiptHolding.holding_id)
       const receiptLabel = `${String(receiptHolding.symbol)} · ${String(receiptHolding.quantity)} units · ${String(receiptHolding.currency)} · unit cost ${String(receiptHolding.unit_cost)} · cost basis ${String(receiptHolding.cost_basis)} · lot ${receiptLotId}`
-      const replayLabel = result === 'replayed' ? 'Already recorded; no additional change was made.' : 'Change recorded.'
+      const replayLabel = result === 'replayed' ? (attempt.kind === 'purchase' ? 'Purchase already recorded; no additional lot was created by this retry.' : 'Already recorded; no additional change was made.') : (attempt.kind === 'purchase' ? 'Purchase recorded.' : 'Change recorded.')
       const valuationLabel = receipt.snapshot_state === 'stale'
         ? 'The existing valuation snapshot is stale; this holding change did not recalculate it.'
         : 'No immutable valuation snapshot exists yet; valuation totals remain withheld.'
-      const completionLabel = `${operation === 'create' ? 'Holding added' : 'Holding archived'}. ${replayLabel} ${receiptLabel}. ${valuationLabel} Holdings reload is separate.`
+      const completionLabel = `${attempt.kind === 'purchase' ? 'Purchase recorded' : operation === 'create' ? 'Holding added' : 'Holding archived'}. ${replayLabel} ${receiptLabel}. ${valuationLabel} Holdings reload is separate.`
       busyRef.current = false
       setBusy(false)
       setReadRecovery(false)
       setReadRecoveryBusy(true)
       setError('')
       setStatus(completionLabel)
-      if (operation === 'create') { setDraft(emptyDraft()); addRestoreRef.current = addContextRef.current?.origin || addButtonRef.current; addContextRef.current = null; setFormOpen(false) } else { archiveRestoreRef.current = { lotId: lotId || '', success: true }; setArchiveLot(null) }
+      if (operation === 'create') {
+        setDraft(emptyDraft())
+        setPurchaseDraft(emptyPurchaseDraft())
+        setPurchaseSearch('')
+        setFormKind('holding')
+        addRestoreRef.current = addContextRef.current?.origin || addButtonRef.current
+        addContextRef.current = null
+        setFormOpen(false)
+      } else { archiveRestoreRef.current = { lotId: lotId || '', success: true }; setArchiveLot(null) }
       try {
         const refreshedETag = await onRefresh()
         if (!current()) return
@@ -882,6 +948,16 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
   const openForm = (origin: HTMLButtonElement) => {
     if (busy || !isAuthorityCurrent() || (hasUnresolvedAttempt && !createAttempt.current)) return
     addContextRef.current = { sessionKey, portfolioId, scopeKey, origin }
+    setFormKind('holding')
+    setFormOpen(true)
+    setError('')
+    setStatus('')
+  }
+
+  const openPurchase = (origin: HTMLButtonElement) => {
+    if (busy || !isAuthorityCurrent() || hasUnresolvedAttempt) return
+    addContextRef.current = { sessionKey, portfolioId, scopeKey, origin }
+    setFormKind('purchase')
     setFormOpen(true)
     setError('')
     setStatus('')
@@ -906,8 +982,10 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
   }
 
   const reopenUnresolvedCreate = () => {
-    if (!createAttempt.current || !isAuthorityCurrent() || !visible) return
+    const attempt = createAttempt.current
+    if (!attempt || !isAuthorityCurrent() || !visible) return
     addContextRef.current = { sessionKey, portfolioId, scopeKey, origin: addButtonRef.current }
+    setFormKind(attempt.kind === 'purchase' ? 'purchase' : 'holding')
     setFormOpen(true)
     setError('')
   }
@@ -952,11 +1030,11 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
     const holdingId = confirmedReceipt?.operation === 'create' ? String(confirmedReceipt.holding.holding_id) : ''
     if (!holdingId) return
     if (!holdings.some((holding) => holding.lot_id === holdingId)) {
-      setStatus(`Holding added is recorded as lot ${holdingId}, but it is not present in the active Holdings response. No holding was recreated.`)
+      setStatus(`${confirmedReceipt?.kind === 'purchase' ? 'Purchase' : 'Holding'} is recorded as lot ${holdingId}, but it is not present in the active Holdings response. No holding was recreated.`)
       return
     }
     onShowReceiptHolding?.(holdingId)
-    setStatus(`Showing the added holding lot ${holdingId}.`)
+    setStatus(`Showing the recorded ${confirmedReceipt?.kind === 'purchase' ? 'purchase' : 'holding'} lot ${holdingId}.`)
   }
 
   if (!active || !visible) return null
@@ -973,7 +1051,7 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
   const archiveDialogDescription = ['archive-dialog-description', dialogHasRecoveryGuidance ? 'archive-dialog-recovery' : '', error ? 'archive-dialog-error' : ''].filter(Boolean).join(' ')
   return <>
     <Paper component="section" ref={contentRef} onScrollCapture={repositionMenu} className="holding-mutation-card" aria-labelledby="manage-holdings-title" variant="outlined" sx={{ mt: 3, borderColor: 'divider', p: { xs: 1.5, sm: 2.5 } }}>
-      <Stack className="holding-actions-bar" direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ alignItems: { xs: 'flex-start', sm: 'center' }, justifyContent: 'space-between' }}><Box><Typography component="span" className="eyebrow">Holdings</Typography><Typography component="h2" className="visually-hidden" id="manage-holdings-title">Manage holdings</Typography></Box><Box className="holding-actions"><Button ref={addButtonRef} type="button" onClick={(event) => openForm(event.currentTarget)} disabled={busy || hasUnresolvedAttempt || writeBlocked} variant="contained" startIcon={<Add aria-hidden="true" />}>Add holding</Button></Box></Stack>
+      <Stack className="holding-actions-bar" direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ alignItems: { xs: 'flex-start', sm: 'center' }, justifyContent: 'space-between' }}><Box><Typography component="span" className="eyebrow">Holdings</Typography><Typography component="h2" className="visually-hidden" id="manage-holdings-title">Manage holdings</Typography></Box><Box className="holding-actions"><Button ref={addButtonRef} type="button" onClick={(event) => openPurchase(event.currentTarget)} disabled={busy || hasUnresolvedAttempt || writeBlocked} variant="contained" startIcon={<Add aria-hidden="true" />}>Add purchase</Button><Button type="button" onClick={(event) => openForm(event.currentTarget)} disabled={busy || hasUnresolvedAttempt || writeBlocked} variant="outlined" startIcon={<Add aria-hidden="true" />}>Add holding</Button></Box></Stack>
       <p className="notice warning" aria-live="polite">{memoryNotice}</p>
       {status && <p ref={statusRef} className="notice success" role="status" aria-live="polite" tabIndex={-1}>{status}{confirmedReceipt && <span className="receipt-detail"> Receipt: lot {String(confirmedReceipt.holding.holding_id)} · revision {confirmedReceipt.portfolioRevision} · audit {confirmedReceipt.auditEventId} · Activity {confirmedReceipt.activityEventId}</span>}{confirmedReceipt?.operation === 'create' && onShowReceiptHolding && <Button type="button" size="small" onClick={showAddedHolding}>Show added holding</Button>}</p>}
       {readRecovery && confirmedReceipt && <p className="notice error" role="alert">Holdings could not be reloaded. The recorded change is preserved. <Button type="button" size="small" onClick={retryLoadingHoldings} disabled={readRecoveryBusy}>{readRecoveryBusy ? 'Retrying Holdings…' : 'Retry loading holdings'}</Button></p>}
@@ -1011,10 +1089,29 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
       slotProps={{ paper: { sx: { maxHeight: 'calc(100vh - 2rem)' } } }}
     >
       <form onSubmit={create}>
-        <DialogTitle id="holding-form-title" ref={focusFormHeading} tabIndex={-1}>Add one holding</DialogTitle>
+        <DialogTitle id="holding-form-title" ref={focusFormHeading} tabIndex={-1}>{formKind === 'purchase' ? 'Add purchase' : 'Add one holding'}</DialogTitle>
         <DialogContent dividers sx={{ display: 'grid', gap: 1.5 }}>
-          <Typography id="holding-form-description" color="text.secondary">Use an existing portfolio instrument ID or define one new instrument. Financial values stay as exact text.</Typography>
+          <Typography id="holding-form-description" color="text.secondary">{formKind === 'purchase' ? 'Record a new lot from an investment already held. No trade will be placed; the old lot stays unchanged.' : 'Use an existing portfolio instrument ID or define one new instrument. Financial values stay as exact text.'}</Typography>
           {dialogHasRecoveryGuidance && <Alert id="holding-form-recovery" severity="warning" role="status">{unresolvedCopy}</Alert>}
+          {formKind === 'purchase' ? <>
+            {!holdings.length && <Alert severity="info">No existing holdings to choose from. Use Add holding to record a first holding.</Alert>}
+            <TextField id="purchase-search" label="Find a holding" placeholder="Name, symbol, currency or broker" value={purchaseSearch} onChange={(event) => setPurchaseSearch(event.target.value)} disabled={busy || hasUnresolvedAttempt || writeBlocked} fullWidth size="small" helperText={`${purchaseOptions.length} loaded holding${purchaseOptions.length === 1 ? '' : 's'} match`} />
+            {purchaseSearch && !purchaseOptions.length && <Button type="button" onClick={() => setPurchaseSearch('')} disabled={busy || hasUnresolvedAttempt || writeBlocked} sx={{ justifySelf: 'start' }}>Clear search</Button>}
+            <FormControl fullWidth size="small" error={Boolean(errors.purchaseHolding)} disabled={busy || hasUnresolvedAttempt || writeBlocked || !holdings.length}>
+              <InputLabel id="purchase-holding-label">Investment already held</InputLabel>
+              <Select native labelId="purchase-holding-label" id="purchase-holding" value={purchaseDraft.holdingId} label="Investment already held" inputProps={{ 'aria-label': 'Investment already held', 'aria-describedby': 'purchase-holding-help' }} onChange={(event) => updatePurchase('holdingId', event.target.value)}>
+                <option value="">Choose an existing holding…</option>
+                {purchaseOptions.map((holding) => <option key={holding.lot_id} value={holding.lot_id} disabled={!holding.instrument_id || ambiguousPurchaseKeys.has(purchaseIdentityKey(holding))}>{holdingDisplayLabel(holding)} · {holding.exchange || 'Exchange not recorded'} · lot {holding.lot_id.slice(-8)}{!holding.instrument_id ? ' · identity unavailable' : ''}</option>)}
+              </Select>
+              <FormHelperText id="purchase-holding-help">{errors.purchaseHolding || 'Choose the investment, not its quantity or cost. The complete active-lot list is used.'}</FormHelperText>
+            </FormControl>
+            {holdings.some((holding) => !holding.instrument_id) && <Button type="button" onClick={() => { void onRefresh().catch(() => setError('Could not reload holdings. Try again.')) }} disabled={busy || hasUnresolvedAttempt || writeBlocked}>Reload holdings</Button>}
+            {selectedPurchaseHolding && <Paper variant="outlined" sx={{ p: 1.5 }}><Typography component="h3" variant="subtitle1">Using this investment</Typography><Typography>{selectedPurchaseHolding.description || selectedPurchaseHolding.name || selectedPurchaseHolding.symbol} · {selectedPurchaseHolding.symbol} · {selectedPurchaseHolding.exchange || 'Exchange not recorded'} · {selectedPurchaseHolding.currency}</Typography><Typography color="text.secondary">Reference lot {selectedPurchaseHolding.lot_id}; its quantity, cost, date and account are not copied.</Typography></Paper>}
+            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' } }}><Field id="purchase-quantity" label="Quantity (units)" help="Use units from your purchase record." value={purchaseDraft.quantity} error={errors.purchaseQuantity} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => updatePurchase('quantity', value)} inputMode="decimal" maxLength={40} /><Field id="purchase-unit-cost" label={`Unit cost (${selectedPurchaseHolding?.currency || 'source currency'} per unit)`} help="Exact source-currency amount; fees are not recorded here." value={purchaseDraft.unitCost} error={errors.purchaseUnitCost} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => updatePurchase('unitCost', value)} inputMode="decimal" maxLength={40} /></Box>
+            <Box><Typography component="h3" variant="subtitle1">Recorded cost basis ({selectedPurchaseHolding?.currency || 'source currency'})</Typography><Typography id="purchase-cost-basis" aria-live="polite">{calculateExactProduct(purchaseDraft.quantity, purchaseDraft.unitCost) || 'Enter quantity and unit cost'}</Typography><Typography color="text.secondary">Quantity × unit cost. This is not a total-paid field or market estimate.</Typography></Box>
+            <Field id="purchase-date" label="Purchase date (optional)" help="Leave blank if unknown. YYYY-MM-DD." value={purchaseDraft.acquisitionDate} error={errors.purchaseDate} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => updatePurchase('acquisitionDate', value)} inputMode="numeric" />
+            <Typography color="text.secondary">Account: Not recorded. Existing lots are unchanged; this screen cannot edit a saved lot.</Typography>
+          </> : <>
           <FormControl component="fieldset" variant="standard">
             <Typography component="legend" sx={{ fontWeight: 700 }}>Instrument mode</Typography>
             <FormHelperText id="instrument-mode-help">Existing mode uses an immutable instrument ID. Inline mode creates one new instrument identity; Symbol is display and market-data text, never the identity.</FormHelperText>
@@ -1025,10 +1122,11 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
           </FormControl>
           {draft.mode === 'existing' ? <Field id="instrument-id" label="Instrument ID" help="This immutable ID selects the existing instrument; it is not replaced by its symbol." value={draft.instrumentId} error={errors.instrumentId} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('instrumentId', value)} /> : <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' } }}><Field id="symbol" label="Symbol" help="Display and market-data symbol only; it does not identify the instrument." value={draft.symbol} error={errors.symbol} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('symbol', value)} /><Field id="instrument-currency" label="Instrument currency" value={draft.instrumentCurrency} error={errors.instrumentCurrency} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('instrumentCurrency', value)} /><Field id="description" label="Description (optional)" value={draft.description} error={errors.description} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('description', value)} /><Field id="asset-type" label="Asset type (optional)" value={draft.assetType} error={errors.assetType} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('assetType', value)} /><Field id="exchange" label="Exchange (optional)" value={draft.exchange} error={errors.exchange} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('exchange', value)} /></Box>}
           <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' } }}><Field id="quantity" label="Quantity" value={draft.quantity} error={errors.quantity} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('quantity', value)} inputMode="decimal" maxLength={40} /><Field id="unit-cost" label="Unit cost" value={draft.unitCost} error={errors.unitCost} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('unitCost', value)} inputMode="decimal" maxLength={40} /><Field id="cost-basis" label="Cost basis" value={draft.costBasis} error={errors.costBasis} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('costBasis', value)} inputMode="decimal" maxLength={80} /><Field id="holding-currency" label="Holding currency" value={draft.currency} error={errors.currency} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('currency', value)} /><Field id="account-id" label="Account ID (optional)" value={draft.accountId} error={errors.accountId} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('accountId', value)} /><Field id="acquisition-date" label="Acquisition date (optional)" value={draft.acquisitionDate} error={errors.acquisitionDate} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => update('acquisitionDate', value)} inputMode="numeric" /></Box>
+          </>}
           {errors.form && <Alert severity="error" role="alert" aria-live="assertive" tabIndex={-1}>{errors.form}</Alert>}
           {error && <Alert ref={addErrorRef} id="holding-form-error" severity="error" role="alert" aria-live="assertive" tabIndex={-1}>{error}</Alert>}
         </DialogContent>
-        <DialogActions><Button type="submit" variant="contained" disabled={busy || writeBlocked || conflictFrozen || (!mutationETagValid && !createAttempt.current)} aria-busy={busy}>{busy ? 'Creating holding…' : 'Create holding'}</Button>{hasUnresolvedAttempt && !conflictFrozen && createAttempt.current && <Button type="button" onClick={retryCreate} disabled={busy} aria-busy={busy}>Retry same save</Button>}<Button type="button" onClick={closeForm} disabled={busy}>Cancel</Button></DialogActions>
+        <DialogActions><Button type="submit" variant="contained" disabled={busy || writeBlocked || conflictFrozen || (!mutationETagValid && !createAttempt.current)} aria-busy={busy}>{busy ? (formKind === 'purchase' ? 'Saving purchase…' : 'Creating holding…') : (formKind === 'purchase' ? 'Save purchase' : 'Create holding')}</Button>{hasUnresolvedAttempt && !conflictFrozen && createAttempt.current && <Button type="button" onClick={retryCreate} disabled={busy} aria-busy={busy}>Retry same save</Button>}<Button type="button" onClick={closeForm} disabled={busy}>Cancel</Button></DialogActions>
       </form>
     </Dialog>}
     {archiveVisible && archiveLot && <Dialog

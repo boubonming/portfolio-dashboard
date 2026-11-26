@@ -1499,10 +1499,12 @@ components:
             request_id: { type: string, minLength: 1, maxLength: 128 }
     Holding:
       type: object
-      required: [lot_id, symbol, quantity, currency, freshness, data_quality, missing_broker, missing_acquisition_date]
+      required: [lot_id, instrument_id, symbol, exchange, quantity, currency, freshness, data_quality, missing_broker, missing_acquisition_date]
       properties:
         lot_id: { type: string }
+        instrument_id: { type: string }
         symbol: { type: string }
+        exchange: { type: string, nullable: true }
         name: { type: string }
         description: { type: string }
         quantity: { $ref: '#/components/schemas/HoldingQuantity' }
