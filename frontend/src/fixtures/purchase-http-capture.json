@@ -1,0 +1,404 @@
+{
+  "source": "real isolated SQLite + authenticated HTTP handler; bodies decoded with internal/domain and consumed by the frontend App fixture",
+  "overview_no_snapshot": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "ETag": "\"portfolio-api-0\"",
+      "Location": ""
+    },
+    "body": {
+      "allocation": {
+        "coverage": {
+          "future_dependencies": 0,
+          "invalid_dependencies": 0,
+          "missing_dependencies": 0,
+          "stale_dependencies": 0,
+          "total_lots": 1,
+          "valued_lots": 0
+        },
+        "state": "unavailable"
+      },
+      "holdings": [
+        {
+          "cost_basis": "0.15",
+          "currency": "USD",
+          "data_quality": [
+            "no_snapshot",
+            "missing_broker",
+            "missing_acquisition_date"
+          ],
+          "description": "Fixture instrument",
+          "exchange": null,
+          "freshness": {
+            "status": "missing"
+          },
+          "instrument_id": "instrument-api",
+          "lot_id": "lot-api",
+          "missing_acquisition_date": true,
+          "missing_broker": true,
+          "quantity": "0.125",
+          "symbol": "FIX",
+          "unit_cost": "1.20"
+        }
+      ],
+      "portfolio": {
+        "default_reporting_currency": "MYR",
+        "id": "portfolio-api",
+        "name": "API Fixture"
+      },
+      "reporting_currency": "MYR",
+      "snapshot": {
+        "complete": false,
+        "state": "no_snapshot",
+        "subtotals": []
+      }
+    }
+  },
+  "overview_snapshot": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "ETag": "\"portfolio-api-0\"",
+      "Location": ""
+    },
+    "body": {
+      "allocation": {
+        "by_instrument": [
+          {
+            "instrument_id": "instrument-api",
+            "percentage": "100",
+            "source_currency": "USD",
+            "symbol": "FIX",
+            "value": "69.440625"
+          }
+        ],
+        "by_source_currency": [
+          {
+            "currency": "USD",
+            "percentage": "100",
+            "value": "69.440625"
+          }
+        ],
+        "coverage": {
+          "future_dependencies": 0,
+          "invalid_dependencies": 0,
+          "missing_dependencies": 0,
+          "stale_dependencies": 0,
+          "total_lots": 1,
+          "valued_lots": 1
+        },
+        "state": "complete"
+      },
+      "holdings": [
+        {
+          "cost_basis": "0.15",
+          "currency": "USD",
+          "data_quality": [
+            "missing_broker",
+            "missing_acquisition_date"
+          ],
+          "description": "Fixture instrument",
+          "exchange": null,
+          "freshness": {
+            "age": "1h0m0.193205339s",
+            "market_at": "2026-11-28T01:18:51.386367148Z",
+            "status": "fresh"
+          },
+          "instrument_id": "instrument-api",
+          "latest_price": "123.45",
+          "latest_value": "15.43125",
+          "lot_id": "lot-api",
+          "missing_acquisition_date": true,
+          "missing_broker": true,
+          "quantity": "0.125",
+          "quote_source": "fixture",
+          "reporting_value": "69.440625",
+          "symbol": "FIX",
+          "unit_cost": "1.20",
+          "unrealised_pnl": "15.28125"
+        }
+      ],
+      "portfolio": {
+        "default_reporting_currency": "MYR",
+        "id": "portfolio-api",
+        "name": "API Fixture"
+      },
+      "reporting_currency": "MYR",
+      "snapshot": {
+        "as_of": "2026-11-28T02:18:51.579572487Z",
+        "calculation_version": "purchase.capture.v1",
+        "complete": true,
+        "created_at": "2026-11-28T02:18:51.579979566Z",
+        "reporting_total": "69.440625",
+        "snapshot_id": "snapshot-bce585a3c38d9393fd6bd0e262bd8a1dd44fc8275713a38634d4acccefc23299",
+        "source_timestamps": [
+          "2026-11-28T01:18:51.386367148Z"
+        ],
+        "state": "complete",
+        "subtotals": [
+          {
+            "cost_basis": "0.15",
+            "currency": "USD",
+            "market_value": "15.43125",
+            "unrealised_pnl": "15.28125"
+          }
+        ]
+      }
+    }
+  },
+  "overview_after_create": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "ETag": "\"portfolio-api-1\"",
+      "Location": ""
+    },
+    "body": {
+      "allocation": {
+        "by_instrument": [
+          {
+            "instrument_id": "instrument-api",
+            "percentage": "100",
+            "source_currency": "USD",
+            "symbol": "FIX",
+            "value": "69.440625"
+          }
+        ],
+        "by_source_currency": [
+          {
+            "currency": "USD",
+            "percentage": "100",
+            "value": "69.440625"
+          }
+        ],
+        "coverage": {
+          "future_dependencies": 0,
+          "invalid_dependencies": 0,
+          "missing_dependencies": 0,
+          "stale_dependencies": 0,
+          "total_lots": 1,
+          "valued_lots": 1
+        },
+        "state": "complete"
+      },
+      "holdings": [
+        {
+          "cost_basis": "0.15",
+          "currency": "USD",
+          "data_quality": [
+            "missing_broker",
+            "missing_acquisition_date"
+          ],
+          "description": "Fixture instrument",
+          "exchange": null,
+          "freshness": {
+            "age": "1h0m0.193205339s",
+            "market_at": "2026-11-28T01:18:51.386367148Z",
+            "status": "fresh"
+          },
+          "instrument_id": "instrument-api",
+          "latest_price": "123.45",
+          "latest_value": "15.43125",
+          "lot_id": "lot-api",
+          "missing_acquisition_date": true,
+          "missing_broker": true,
+          "quantity": "0.125",
+          "quote_source": "fixture",
+          "reporting_value": "69.440625",
+          "symbol": "FIX",
+          "unit_cost": "1.20"
+        },
+        {
+          "cost_basis": "15.00",
+          "currency": "USD",
+          "data_quality": [
+            "not_in_snapshot",
+            "missing_broker",
+            "missing_acquisition_date"
+          ],
+          "description": "Fixture instrument",
+          "exchange": null,
+          "freshness": {
+            "status": "missing"
+          },
+          "instrument_id": "instrument-api",
+          "lot_id": "lot-ehZaBn4_vaGYahHYlkz_5FTt",
+          "missing_acquisition_date": true,
+          "missing_broker": true,
+          "quantity": "1.5",
+          "symbol": "FIX",
+          "unit_cost": "10.00"
+        }
+      ],
+      "portfolio": {
+        "default_reporting_currency": "MYR",
+        "id": "portfolio-api",
+        "name": "API Fixture"
+      },
+      "reporting_currency": "MYR",
+      "snapshot": {
+        "as_of": "2026-11-28T02:18:51.579572487Z",
+        "calculation_version": "purchase.capture.v1",
+        "complete": true,
+        "created_at": "2026-11-28T02:18:51.579979566Z",
+        "reporting_total": "69.440625",
+        "snapshot_id": "snapshot-bce585a3c38d9393fd6bd0e262bd8a1dd44fc8275713a38634d4acccefc23299",
+        "source_timestamps": [
+          "2026-11-28T01:18:51.386367148Z"
+        ],
+        "stale_dependencies": [
+          "holdings_revision"
+        ],
+        "state": "stale",
+        "subtotals": [
+          {
+            "cost_basis": "0.15",
+            "currency": "USD",
+            "market_value": "15.43125",
+            "unrealised_pnl": "15.28125"
+          }
+        ]
+      }
+    }
+  },
+  "create": {
+    "status": 201,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "ETag": "\"portfolio-api-1\"",
+      "Location": "/api/v1/portfolios/portfolio-api/holdings/lot-ehZaBn4_vaGYahHYlkz_5FTt"
+    },
+    "body": {
+      "activity_event_id": "activity-qvhoZRQlec0foeeWDmb9QKRX",
+      "actor": {
+        "category": "browser_user",
+        "id": "local-owner",
+        "permissions": [
+          "portfolio:read"
+        ]
+      },
+      "audit_event_id": "audit-D4NP6kHtCuyLahYjIT5eHGaj",
+      "current_snapshot_id": "snapshot-bce585a3c38d9393fd6bd0e262bd8a1dd44fc8275713a38634d4acccefc23299",
+      "holding": {
+        "account_id": null,
+        "acquisition_date": null,
+        "cost_basis": "15.00",
+        "created_at": "2026-11-28T02:18:51.620975196Z",
+        "currency": "USD",
+        "description": "Fixture instrument",
+        "holding_id": "lot-ehZaBn4_vaGYahHYlkz_5FTt",
+        "instrument_id": "instrument-api",
+        "lifecycle": "active",
+        "portfolio_id": "portfolio-api",
+        "quantity": "1.5",
+        "removed_at": null,
+        "symbol": "FIX",
+        "unit_cost": "10.00"
+      },
+      "idempotency_key": "purchase-capture-key-000001",
+      "operation": "create",
+      "portfolio_revision": 1,
+      "result": "applied",
+      "snapshot_state": "stale"
+    }
+  },
+  "replay": {
+    "status": 201,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "ETag": "\"portfolio-api-1\"",
+      "Location": "/api/v1/portfolios/portfolio-api/holdings/lot-ehZaBn4_vaGYahHYlkz_5FTt"
+    },
+    "body": {
+      "activity_event_id": "activity-qvhoZRQlec0foeeWDmb9QKRX",
+      "actor": {
+        "category": "browser_user",
+        "id": "local-owner",
+        "permissions": [
+          "portfolio:read"
+        ]
+      },
+      "audit_event_id": "audit-D4NP6kHtCuyLahYjIT5eHGaj",
+      "current_snapshot_id": "snapshot-bce585a3c38d9393fd6bd0e262bd8a1dd44fc8275713a38634d4acccefc23299",
+      "holding": {
+        "account_id": null,
+        "acquisition_date": null,
+        "cost_basis": "15.00",
+        "created_at": "2026-11-28T02:18:51.620975196Z",
+        "currency": "USD",
+        "description": "Fixture instrument",
+        "holding_id": "lot-ehZaBn4_vaGYahHYlkz_5FTt",
+        "instrument_id": "instrument-api",
+        "lifecycle": "active",
+        "portfolio_id": "portfolio-api",
+        "quantity": "1.5",
+        "removed_at": null,
+        "symbol": "FIX",
+        "unit_cost": "10.00"
+      },
+      "idempotency_key": "purchase-capture-key-000001",
+      "operation": "create",
+      "portfolio_revision": 1,
+      "result": "applied",
+      "snapshot_state": "stale"
+    }
+  },
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/api/v1/portfolios/portfolio-api/overview?currency=MYR",
+      "origin": "https://example.test",
+      "csrf_token": "Sktaa3GbwnTFB8vJHx7sXefMDegZozcTODrG3qyUfqY"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/portfolios/portfolio-api/overview?currency=MYR",
+      "origin": "https://example.test",
+      "csrf_token": "Sktaa3GbwnTFB8vJHx7sXefMDegZozcTODrG3qyUfqY"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/portfolios/portfolio-api/holdings",
+      "body": "{\"instrument\":{\"instrument_id\":\"instrument-api\"},\"quantity\":\"1.5\",\"unit_cost\":\"10.00\",\"cost_basis\":\"15.00\",\"currency\":\"USD\"}",
+      "origin": "https://example.test",
+      "content_type": "application/json",
+      "csrf_token": "Sktaa3GbwnTFB8vJHx7sXefMDegZozcTODrG3qyUfqY",
+      "if_match": "\"portfolio-api-0\"",
+      "idempotency_key": "purchase-capture-key-000001"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/portfolios/portfolio-api/holdings",
+      "body": "{\"instrument\":{\"instrument_id\":\"instrument-api\"},\"quantity\":\"1.5\",\"unit_cost\":\"10.00\",\"cost_basis\":\"15.00\",\"currency\":\"USD\"}",
+      "origin": "https://example.test",
+      "content_type": "application/json",
+      "csrf_token": "Sktaa3GbwnTFB8vJHx7sXefMDegZozcTODrG3qyUfqY",
+      "if_match": "\"portfolio-api-0\"",
+      "idempotency_key": "purchase-capture-key-000001"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/portfolios/portfolio-api/overview?currency=MYR",
+      "origin": "https://example.test",
+      "csrf_token": "Sktaa3GbwnTFB8vJHx7sXefMDegZozcTODrG3qyUfqY"
+    }
+  ],
+  "durable": {
+    "existing_lot_id": "lot-api",
+    "existing_lot_quantity": "0.125",
+    "new_lot_id": "lot-ehZaBn4_vaGYahHYlkz_5FTt",
+    "lot_count": 2,
+    "audit_count": 1,
+    "activity_count": 1,
+    "receipt_count": 1,
+    "portfolio_revision": 1,
+    "replay_body_equal": true,
+    "replay_etag_equal": true
+  }
+}

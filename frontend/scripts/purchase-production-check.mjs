@@ -6,6 +6,8 @@ import { readFile } from 'node:fs/promises'
 const appURL = process.env.PURCHASE_APP_URL || 'http://127.0.0.1:4173/'
 const cdpEndpoint = process.env.PURCHASE_CDP_ENDPOINT || 'http://127.0.0.1:9222'
 const fixture = await readFile(new URL('./purchase-synthetic-fixture.js', import.meta.url), 'utf8')
+const capture = JSON.parse(await readFile(new URL('../src/fixtures/purchase-http-capture.json', import.meta.url), 'utf8'))
+const fixtureWithCapture = `window.__purchaseCapture = ${JSON.stringify(capture)};\n${fixture}`
 async function targetWebSocketURL() {
   if (cdpEndpoint.startsWith('ws://') || cdpEndpoint.startsWith('wss://')) return cdpEndpoint
   const response = await fetch(`${cdpEndpoint.replace(/\/$/, '')}/json/list`)
@@ -29,8 +31,9 @@ socket.addEventListener('message', (event) => {
 await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }) })
 function command(method, params = {}) {
   const id = ++nextID
+  const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }))
   socket.send(JSON.stringify({ id, method, params }))
-  return new Promise((resolve, reject) => pending.set(id, { resolve, reject }))
+  return promise
 }
 async function evaluate(expression) {
   const result = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
@@ -94,7 +97,7 @@ async function checkViewport(label) {
 }
 await command('Page.enable')
 await command('Runtime.enable')
-await command('Page.addScriptToEvaluateOnNewDocument', { source: fixture })
+await command('Page.addScriptToEvaluateOnNewDocument', { source: fixtureWithCapture })
 const results = []
 for (const width of [1280, 320]) {
   await command('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
@@ -118,8 +121,7 @@ for (const width of [1280, 320]) {
   await activateButton('Save purchase')
   await waitFor('Boolean(document.body.textContent?.includes("Network uncertainty"))')
   assert.equal(await evaluate('Boolean([...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Save purchase" && !node.disabled))'), false)
-  await activateButton('Cancel')
-  await waitFor('Boolean([...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Retry same save"))')
+  assert.equal(await evaluate('Boolean(document.querySelector("[role=dialog]"))'), true)
   await activateButton('Retry same save')
   await waitFor('Boolean(document.body.textContent?.includes("Holdings could not be reloaded"))')
   const postBeforeReadRetry = await evaluate('window.__purchase.requests.filter((request) => request.method === "POST")')
@@ -128,9 +130,9 @@ for (const width of [1280, 320]) {
   assert.equal(postBeforeReadRetry[0].idempotencyKey, postBeforeReadRetry[1].idempotencyKey)
   assert.equal(postBeforeReadRetry[0].ifMatch, postBeforeReadRetry[1].ifMatch)
   await activateButton('Retry loading holdings')
-  await waitFor('Boolean(document.querySelector("[data-holding-lot-id=lot-purchase]"))')
+  await waitFor(`Boolean([...document.querySelectorAll('[data-holding-lot-id]')].some((node) => node.getAttribute('data-holding-lot-id') === ${JSON.stringify(capture.durable.new_lot_id)}))`)
   await activateButton('Show recorded lot')
-  await waitFor('Boolean(document.activeElement?.getAttribute("data-holding-lot-id") === "lot-purchase")')
+  await waitFor(`Boolean(document.activeElement?.getAttribute('data-holding-lot-id') === ${JSON.stringify(capture.durable.new_lot_id)})`)
   const uncertainState = await checkViewport(`${width}px uncertain retry`)
   const requests = await evaluate('window.__purchase.requests')
   assert.equal(requests.filter((request) => request.method === 'POST').length, 2)
