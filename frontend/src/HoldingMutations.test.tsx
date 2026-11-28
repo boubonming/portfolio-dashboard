@@ -109,7 +109,7 @@ describe('HoldingMutations', () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       calls += 1
       if (calls === 1) return new Response(JSON.stringify({ error: { code: 'stale_revision' } }), { status: 409, headers: { 'Content-Type': 'application/json' } })
-      return new Response(JSON.stringify({ ...receipt, idempotency_key: new Headers(init?.headers as HeadersInit).get('Idempotency-Key'), holding: { ...receipt.holding, instrument_id: 'instrument-aaa', symbol: 'AAA', quantity: '1.5', unit_cost: '10.00', cost_basis: '15.00', currency: 'USD' } }), { status: 201, headers: { ETag: '"portfolio-default-9"', 'Content-Type': 'application/json' } })
+      return new Response(JSON.stringify({ ...receipt, idempotency_key: new Headers(init?.headers as HeadersInit).get('Idempotency-Key'), holding: { ...receipt.holding, instrument_id: 'instrument-aaa', symbol: 'AAA', quantity: '1.5', unit_cost: '10.00', cost_basis: '15.00', currency: 'USD' } }), { status: 201, headers: { ETag: '"portfolio-default-8"', 'Content-Type': 'application/json' } })
     })
     vi.stubGlobal('fetch', fetchMock)
     render(<HoldingMutations {...props} />)
@@ -133,6 +133,8 @@ describe('HoldingMutations', () => {
     expect(new Headers(second?.headers as HeadersInit).get('Idempotency-Key')).not.toBe(new Headers(first?.headers as HeadersInit).get('Idempotency-Key'))
     expect(new Headers(second?.headers as HeadersInit).get('If-Match')).toBe('"portfolio-default-8"')
     expect(second?.body).toBe(first?.body)
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Purchase confirmed on retry|Purchase recorded/i))
+    expect(screen.getByRole('status').textContent).toContain('lot-new')
   })
 
   it('requires identity reload after a definitive purchase 404 without posting automatically', async () => {
@@ -184,6 +186,53 @@ describe('HoldingMutations', () => {
     const afterCancel = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(afterCancel)
     expect(afterCancel.defaultPrevented).toBe(true)
+  })
+
+  it('does not expose ordinary Save as a second entry point after an uncertain purchase', async () => {
+    const props = { ...baseProps(), holdings: [{ ...holding, instrument_id: 'instrument-aaa', exchange: 'XNAS' }] }
+    const fetchMock = vi.fn(async () => { throw new TypeError('connection lost') })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<HoldingMutations {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add purchase' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Investment already held' }), { target: { value: 'lot-a' } })
+    fireEvent.change(screen.getByLabelText('Quantity (units)'), { target: { value: '1.5' } })
+    fireEvent.change(screen.getByLabelText('Unit cost (USD per unit)'), { target: { value: '10.00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save purchase' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry same save' })).toBeTruthy())
+    expect((screen.getByRole('button', { name: 'Save purchase' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('distinguishes an initially forbidden purchase from a forbidden uncertain retry', async () => {
+    const props = { ...baseProps(), holdings: [{ ...holding, instrument_id: 'instrument-aaa', exchange: 'XNAS' }] }
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: { code: 'forbidden' } }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<HoldingMutations {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add purchase' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Investment already held' }), { target: { value: 'lot-a' } })
+    fireEvent.change(screen.getByLabelText('Quantity (units)'), { target: { value: '1.5' } })
+    fireEvent.change(screen.getByLabelText('Unit cost (USD per unit)'), { target: { value: '10.00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save purchase' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/was not saved because the request was not authorized/i))
+    expect(screen.getByRole('alert').textContent).not.toMatch(/earlier purchase remains unconfirmed/i)
+    expect(screen.queryByRole('button', { name: 'Retry same save' })).toBeNull()
+    const leaving = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(leaving)
+    expect(leaving.defaultPrevented).toBe(false)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('does not let an invalid-identity reload rejection change a replacement session', async () => {
+    let rejectRefresh: ((reason?: unknown) => void) | undefined
+    const props = { ...baseProps(), sessionKey: 'purchase-session-1', holdings: [{ ...holding, instrument_id: 'invalid identity' }], onRefresh: vi.fn(() => new Promise<string>((_resolve, reject) => { rejectRefresh = reject })) }
+    const { rerender } = render(<HoldingMutations {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add purchase' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload holdings' }))
+    rerender(<HoldingMutations {...props} sessionKey="purchase-session-2" holdings={[{ ...holding, instrument_id: 'instrument-aaa' }]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add purchase' }))
+    rejectRefresh?.(new Error('old overview failed'))
+    await waitFor(() => expect(screen.queryByText(/old overview failed|Could not reload holdings/)).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('resumes and explicitly discards an unsent purchase draft, then clears it on session replacement', () => {

@@ -46,26 +46,45 @@ async function waitFor(expression, timeout = 10000) {
   throw new Error(`Timed out waiting for ${expression}`)
 }
 async function keyPress(key) {
-  const keyCode = { Enter: 13 }[key]
+  const keyCode = { Tab: 9, Enter: 13, ArrowDown: 40, ArrowUp: 38, Escape: 27 }[key]
   const params = { key, code: key, modifiers: 0, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode }
   await command('Input.dispatchKeyEvent', { type: 'keyDown', ...params, ...(key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) })
   await command('Input.dispatchKeyEvent', { type: 'keyUp', ...params })
-  await new Promise((resolve) => setTimeout(resolve, 100))
+  await new Promise((resolve) => setTimeout(resolve, 80))
+}
+async function activeControl() {
+  return evaluate('(() => { const node = document.activeElement; if (!node) return {}; return { tag: node.tagName, id: node.id, label: node.labels?.[0]?.textContent?.trim(), text: node.textContent?.trim(), aria: node.getAttribute("aria-label") }; })()')
+}
+async function tabUntil(predicate, timeout = 10000) {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    if (predicate(await activeControl())) return
+    await keyPress('Tab')
+  }
+  throw new Error('Timed out finding keyboard control')
 }
 async function activateButton(label) {
-  const found = await evaluate(`(() => { const node = [...document.querySelectorAll('button')].find((candidate) => candidate.textContent?.trim() === ${JSON.stringify(label)}); node?.focus(); return Boolean(node); })()`)
-  assert.equal(found, true, `missing button ${label}`)
+  await tabUntil((active) => active.tag === 'BUTTON' && active.text === label)
   await keyPress('Enter')
 }
-async function setControl(label, value) {
-  const changed = await evaluate(`(() => { const label = [...document.querySelectorAll('label')].find((node) => node.textContent?.trim() === ${JSON.stringify(label)}); const id = label?.htmlFor; const node = id ? document.getElementById(id) : document.querySelector('[aria-label="${label}"]'); if (!node) return false; const setter = Object.getOwnPropertyDescriptor(node.constructor.prototype, 'value')?.set; setter?.call(node, ${JSON.stringify(value)}); node.dispatchEvent(new Event('input', { bubbles: true })); node.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`)
-  assert.equal(changed, true, `missing control ${label}`)
+async function focusControl(label) {
+  await tabUntil((active) => active.label === label || active.aria === label)
+}
+async function typeControl(label, value) {
+  await focusControl(label)
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Control', code: 'ControlLeft', modifiers: 2, windowsVirtualKeyCode: 17, nativeVirtualKeyCode: 17 })
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 })
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65 })
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', modifiers: 0, windowsVirtualKeyCode: 17, nativeVirtualKeyCode: 17 })
+  await command('Input.insertText', { text: value })
   await new Promise((resolve) => setTimeout(resolve, 100))
 }
 async function chooseHolding() {
-  await setControl('Investment already held', 'lot-existing')
-  await setControl('Quantity (units)', '1.5')
-  await setControl('Unit cost (USD per unit)', '10.00')
+  await focusControl('Investment already held')
+  await keyPress('ArrowDown')
+  await keyPress('Enter')
+  await typeControl('Quantity (units)', '1.5')
+  await typeControl('Unit cost (USD per unit)', '10.00')
 }
 async function checkViewport(label) {
   const state = await evaluate('({ width: innerWidth, root: document.documentElement.scrollWidth, body: document.body.scrollWidth, active: document.activeElement?.id || document.activeElement?.textContent?.trim() })')
@@ -92,22 +111,30 @@ for (const width of [1280, 320]) {
   assert.equal(await evaluate('Boolean(document.body.textContent?.includes("Resume purchase"))'), false)
   const discardState = await checkViewport(`${width}px discard`)
 
-  await command('Page.navigate', { url: `${appURL}?purchase-uncertain=${width}` })
+  await command('Page.navigate', { url: `${appURL}?purchase-uncertain=${width}&purchase-read-failure=1` })
   await waitFor('Boolean([...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Add purchase"))')
   await activateButton('Add purchase')
   await chooseHolding()
   await activateButton('Save purchase')
   await waitFor('Boolean(document.body.textContent?.includes("Network uncertainty"))')
+  assert.equal(await evaluate('Boolean([...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Save purchase" && !node.disabled))'), false)
   await activateButton('Cancel')
   await waitFor('Boolean([...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Retry same save"))')
   await activateButton('Retry same save')
-  await waitFor('Boolean(document.querySelector("[role=dialog]"))')
-  await activateButton('Retry same save')
-  await waitFor('Boolean(document.body.textContent?.includes("confirmed on retry"))')
-  await activateButton('Show recorded lot')
+  await waitFor('Boolean(document.body.textContent?.includes("Holdings could not be reloaded"))')
+  const postBeforeReadRetry = await evaluate('window.__purchase.requests.filter((request) => request.method === "POST")')
+  assert.equal(postBeforeReadRetry.length, 2)
+  assert.equal(postBeforeReadRetry[0].body, postBeforeReadRetry[1].body)
+  assert.equal(postBeforeReadRetry[0].idempotencyKey, postBeforeReadRetry[1].idempotencyKey)
+  assert.equal(postBeforeReadRetry[0].ifMatch, postBeforeReadRetry[1].ifMatch)
+  await activateButton('Retry loading holdings')
   await waitFor('Boolean(document.querySelector("[data-holding-lot-id=lot-purchase]"))')
+  await activateButton('Show recorded lot')
+  await waitFor('Boolean(document.activeElement?.getAttribute("data-holding-lot-id") === "lot-purchase")')
   const uncertainState = await checkViewport(`${width}px uncertain retry`)
-  results.push({ width, discardState, uncertainState, postCount: await evaluate('window.__purchase.requests.filter((request) => request.method === "POST").length'), exactLot: true, sameAttempt: true })
+  const requests = await evaluate('window.__purchase.requests')
+  assert.equal(requests.filter((request) => request.method === 'POST').length, 2)
+  results.push({ width, discardState, uncertainState, requests })
 }
 console.log(JSON.stringify({ results }, null, 2))
 socket.close()

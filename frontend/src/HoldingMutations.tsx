@@ -663,6 +663,25 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
     return next
   }
 
+  const reloadPurchaseIdentity = async () => {
+    if (revalidationBusy || !isAuthorityCurrent()) return
+    const generation = generationRef.current
+    const owner = { sessionKey, portfolioId, scopeKey }
+    setRevalidationBusy(true)
+    setError('')
+    try {
+      await onRefresh()
+      if (generation !== generationRef.current || !isAuthorityCurrent() || owner.sessionKey !== sessionKey || owner.portfolioId !== portfolioId || owner.scopeKey !== scopeKey) return
+      setError('')
+      setStatus('Holdings reloaded. Choose an investment with a verified identity before continuing.')
+    } catch (reason) {
+      if (generation !== generationRef.current || !isAuthorityCurrent() || owner.sessionKey !== sessionKey || owner.portfolioId !== portfolioId || owner.scopeKey !== scopeKey) return
+      setError(reason instanceof Error ? `Could not reload holdings: ${reason.message}` : 'Could not reload holdings. Try again.')
+    } finally {
+      if (generation === generationRef.current && isAuthorityCurrent() && owner.sessionKey === sessionKey && owner.portfolioId === portfolioId && owner.scopeKey === scopeKey) setRevalidationBusy(false)
+    }
+  }
+
   const validateDraft = () => {
     const next: Record<string, string> = {}
     if (draft.mode === 'existing') {
@@ -813,7 +832,9 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
           }
           setStatus('')
           setError(attempt.kind === 'purchase'
-            ? 'This session cannot record purchases. The retry was not authorized; the earlier purchase remains unconfirmed and the original save is retained.'
+            ? wasUncertain
+              ? 'This session cannot record purchases. The retry was not authorized; the earlier purchase remains unconfirmed and the original save is retained.'
+              : 'This session cannot record purchases. This purchase was not saved because the request was not authorized; no uncertain save is retained.'
             : 'This session is not authorized to change holdings. Holding writes are disabled; any earlier attempt remains unconfirmed and is retained.')
           return
         } else if (response.status === 409 && code === 'idempotency_conflict') {
@@ -1218,7 +1239,7 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
               </Select>
               <FormHelperText id="purchase-holding-help">{errors.purchaseHolding || 'Choose the investment, not its quantity or cost. The complete active-lot list is used.'}</FormHelperText>
             </FormControl>
-            {(invalidPurchaseIdentity || revalidationRequired) && <Button type="button" onClick={() => { void (revalidationRequired ? reloadForRevalidation() : onRefresh().catch(() => setError('Could not reload holdings. Try again.'))) }} disabled={busy || revalidationBusy || hasUnresolvedAttempt || writeBlocked}>{revalidationBusy ? 'Reloading holdings…' : 'Reload holdings'}</Button>}
+            {(invalidPurchaseIdentity || revalidationRequired) && <Button type="button" onClick={() => { void (revalidationRequired ? reloadForRevalidation() : reloadPurchaseIdentity()) }} disabled={busy || revalidationBusy || hasUnresolvedAttempt || writeBlocked}>{revalidationBusy ? 'Reloading holdings…' : 'Reload holdings'}</Button>}
             {selectedPurchaseHolding && <Paper variant="outlined" sx={{ p: 1.5 }}><Typography component="h3" variant="subtitle1">Using this investment</Typography><Typography>{selectedPurchaseHolding.description || selectedPurchaseHolding.name || selectedPurchaseHolding.symbol} · {selectedPurchaseHolding.symbol} · {selectedPurchaseHolding.exchange || 'Exchange not recorded'} · {selectedPurchaseHolding.currency}</Typography><Typography color="text.secondary">Reference lot {selectedPurchaseHolding.lot_id}; its quantity, cost, date and account are not copied.</Typography></Paper>}
             <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' } }}><Field id="purchase-quantity" label="Quantity (units)" help="Use units from your purchase record." value={purchaseDraft.quantity} error={errors.purchaseQuantity} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => updatePurchase('quantity', value)} inputMode="decimal" maxLength={40} /><Field id="purchase-unit-cost" label={`Unit cost (${selectedPurchaseHolding?.currency || 'source currency'} per unit)`} help="Exact source-currency amount; fees are not recorded here." value={purchaseDraft.unitCost} error={errors.purchaseUnitCost} disabled={busy || hasUnresolvedAttempt || writeBlocked} onChange={(value) => updatePurchase('unitCost', value)} inputMode="decimal" maxLength={40} /></Box>
             <Box><Typography component="h3" variant="subtitle1">Recorded cost basis ({selectedPurchaseHolding?.currency || 'source currency'})</Typography><Typography id="purchase-cost-basis" aria-live="polite">{calculateExactProduct(purchaseDraft.quantity, purchaseDraft.unitCost) || 'Enter quantity and unit cost'}</Typography><Typography color="text.secondary">Quantity × unit cost. This is not a total-paid field or market estimate.</Typography></Box>
@@ -1239,7 +1260,7 @@ export default function HoldingMutations({ portfolioId, overviewETag, csrfToken,
           {errors.form && <Alert severity="error" role="alert" aria-live="assertive" tabIndex={-1}>{errors.form}</Alert>}
           {error && <Alert ref={addErrorRef} id="holding-form-error" severity="error" role="alert" aria-live="assertive" tabIndex={-1}>{error}</Alert>}
         </DialogContent>
-        <DialogActions><Button type="submit" variant="contained" disabled={busy || writeBlocked || conflictFrozen || revalidationRequired || revalidationBusy || (!mutationETagValid && !createAttempt.current)} aria-busy={busy}>{busy ? (formKind === 'purchase' ? 'Saving purchase…' : 'Creating holding…') : (formKind === 'purchase' ? 'Save purchase' : 'Create holding')}</Button>{hasUnresolvedAttempt && !conflictFrozen && createAttempt.current && <Button type="button" onClick={retryCreate} disabled={busy || writeBlocked} aria-busy={busy}>Retry same save</Button>}{formKind === 'purchase' && !hasUnresolvedAttempt && purchaseDraftHasContent && <Button type="button" onClick={discardPurchaseDraft} disabled={busy}>Discard draft</Button>}<Button type="button" onClick={closeForm} disabled={busy}>Cancel</Button></DialogActions>
+        <DialogActions><Button type="submit" variant="contained" disabled={busy || writeBlocked || conflictFrozen || revalidationRequired || revalidationBusy || (formKind === 'purchase' && hasUnresolvedAttempt && Boolean(createAttempt.current)) || (!mutationETagValid && !createAttempt.current)} aria-busy={busy}>{busy ? (formKind === 'purchase' ? 'Saving purchase…' : 'Creating holding…') : (formKind === 'purchase' ? 'Save purchase' : 'Create holding')}</Button>{hasUnresolvedAttempt && !conflictFrozen && createAttempt.current && <Button type="button" onClick={retryCreate} disabled={busy || writeBlocked} aria-busy={busy}>Retry same save</Button>}{formKind === 'purchase' && !hasUnresolvedAttempt && purchaseDraftHasContent && <Button type="button" onClick={discardPurchaseDraft} disabled={busy}>Discard draft</Button>}<Button type="button" onClick={closeForm} disabled={busy}>Cancel</Button></DialogActions>
       </form>
     </Dialog>}
     {archiveVisible && archiveLot && <Dialog
