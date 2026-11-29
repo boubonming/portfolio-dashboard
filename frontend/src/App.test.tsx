@@ -3578,6 +3578,43 @@ describe('Portfolio Dashboard', () => {
     expect(fetchMock.mock.calls.some(([input, init]) => String(input).includes('/feedback') && init?.method === 'POST')).toBe(false)
   })
 
+  it('records a purchase through the full App decoder and targets the receipt lot', async () => {
+    const purchaseOverview: PortfolioOverview = {
+      ...completeOverview,
+      holdings: [{ ...completeOverview.holdings[0], instrument_id: 'instrument-a', exchange: 'XNAS' }],
+    }
+    const purchaseHolding = { ...purchaseOverview.holdings[0], lot_id: 'lot-purchase', symbol: 'AAA', instrument_id: 'instrument-a', quantity: '1.5', unit_cost: '10.00', cost_basis: '15.00' }
+    const purchaseReceipt = { operation: 'create', result: 'applied', holding: { portfolio_id: 'portfolio-default', holding_id: 'lot-purchase', instrument_id: 'instrument-a', symbol: 'AAA', quantity: '1.5', unit_cost: '10.00', cost_basis: '15.00', currency: 'USD', account_id: null, acquisition_date: null, lifecycle: 'active', created_at: '2026-01-02T12:00:00.000000000Z', removed_at: null }, portfolio_revision: 8, snapshot_state: 'no_snapshot', current_snapshot_id: null, actor: { category: 'browser_user', id: 'local-owner', permissions: ['portfolio:read'] }, audit_event_id: 'audit-purchase', activity_event_id: 'activity-purchase', idempotency_key: '' }
+    let overviewCalls = 0
+    let postCalls = 0
+    const fetchMock = authenticatedFetch((input, init) => {
+      const url = String(input)
+      if (url.endsWith('/holdings') && init?.method === 'POST') {
+        postCalls += 1
+        return Promise.resolve({ ok: true, status: 201, headers: new Headers({ ETag: '"portfolio-default-8"', 'Content-Type': 'application/json' }), json: async () => ({ ...purchaseReceipt, idempotency_key: new Headers(init.headers as HeadersInit).get('Idempotency-Key') }) } as Response)
+      }
+      if (url.includes('/overview')) {
+        overviewCalls += 1
+        return Promise.resolve({ ok: true, status: 200, headers: new Headers({ ETag: `"portfolio-default-${overviewCalls + 6}"` }), json: async () => ({ ...purchaseOverview, holdings: overviewCalls >= 2 ? [purchaseOverview.holdings[0], purchaseHolding] : purchaseOverview.holdings }) } as Response)
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => purchaseOverview } as Response)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Personal Portfolio' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('tab', { name: 'Holdings' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add purchase' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Investment already held' }), { target: { value: 'lot-a' } })
+    fireEvent.change(screen.getByLabelText('Quantity (units)'), { target: { value: '1.5' } })
+    fireEvent.change(screen.getByLabelText('Unit cost (USD per unit)'), { target: { value: '10.00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save purchase' }))
+    await waitFor(() => expect(screen.getByText(/Purchase recorded.*lot-purchase/i)).toBeTruthy())
+    expect(postCalls).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Show recorded lot' }))
+    await waitFor(() => expect(document.querySelector('[data-holding-lot-id="lot-purchase"]')).toBeTruthy())
+    expect(document.activeElement).toBe(document.querySelector('[data-holding-lot-id="lot-purchase"]'))
+  })
+
   it('withholds a nonempty zero reporting total on Overview', async () => {
     const zeroTotal: PortfolioOverview = { ...completeOverview, snapshot: { ...completeOverview.snapshot, reporting_total: '0' } }
     vi.stubGlobal('fetch', authenticatedFetch(() => Promise.resolve({ ok: true, status: 200, json: async () => zeroTotal } as Response)))

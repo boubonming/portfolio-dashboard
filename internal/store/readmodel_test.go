@@ -26,7 +26,7 @@ func TestPortfolioOverviewDoesNotLeakCrossPortfolioAccount(t *testing.T) {
 	if _, err := s.DB.Exec(`INSERT INTO accounts(id,portfolio_id,broker,created_at) VALUES(?,?,?,?)`, "account-broker", "portfolio-broker", "Foreign Broker", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec(`INSERT INTO instruments(id,symbol,currency,created_at) VALUES(?,?,?,?)`, "instrument-owner", "OWNER", "MYR", now); err != nil {
+	if _, err := s.DB.Exec(`INSERT INTO instruments(id,symbol,currency,exchange,created_at) VALUES(?,?,?,?,?)`, "instrument-owner", "OWNER", "MYR", "XKLS", now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DB.Exec(`INSERT INTO portfolio_instruments(portfolio_id,instrument_id,created_at) VALUES(?,?,?)`, "portfolio-owner", "instrument-owner", now); err != nil {
@@ -42,7 +42,7 @@ func TestPortfolioOverviewDoesNotLeakCrossPortfolioAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(view.Holdings) != 1 || view.Holdings[0].Broker != nil || !containsString(view.Holdings[0].DataQuality, "missing_broker") {
+	if len(view.Holdings) != 1 || view.Holdings[0].InstrumentID != "instrument-owner" || view.Holdings[0].Exchange == nil || *view.Holdings[0].Exchange != "XKLS" || view.Holdings[0].Broker != nil || !containsString(view.Holdings[0].DataQuality, "missing_broker") {
 		t.Fatalf("foreign account leaked: %+v", view.Holdings)
 	}
 }

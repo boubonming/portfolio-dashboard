@@ -47,7 +47,9 @@ export type Freshness = {
 
 export type Holding = {
   lot_id: string
+  instrument_id?: string
   symbol: string
+  exchange?: string | null
   name?: string
   description?: string
   quantity: string
@@ -277,6 +279,8 @@ function validOverview(value: unknown): value is PortfolioOverview {
     for (const field of ['unit_cost', 'cost_basis', 'latest_value', 'reporting_value'] as const) if (holding[field] !== undefined && !validOverviewDecimal(holding[field])) return true
     if (holding.latest_price !== undefined && !validOverviewDecimal(holding.latest_price, true)) return true
     if (holding.unrealised_pnl !== undefined && !validOverviewDecimal(holding.unrealised_pnl, true)) return true
+    if (holding.instrument_id !== undefined && !validPortfolioID(holding.instrument_id)) return true
+    if (holding.exchange !== undefined && holding.exchange !== null && (typeof holding.exchange !== 'string' || holding.exchange.length === 0)) return true
     for (const field of ['name', 'description', 'quote_source', 'broker', 'acquisition_date'] as const) if (holding[field] !== undefined && typeof holding[field] !== 'string') return true
     return false
   })) return false

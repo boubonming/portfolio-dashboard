@@ -16,8 +16,8 @@ var ErrPortfolioNotFound = errors.New("portfolio not found")
 var ErrInvalidReportingCurrency = errors.New("invalid reporting currency")
 
 type sourceHolding struct {
-	lotID, symbol, description, quantity, currency string
-	unitCost, costBasis, broker, acquisitionDate   sql.NullString
+	lotID, instrumentID, symbol, description, quantity, currency string
+	exchange, unitCost, costBasis, broker, acquisitionDate       sql.NullString
 }
 
 // PortfolioOverview returns a read-only, portfolio-scoped view. A requested
@@ -172,7 +172,7 @@ func normalizeReportingCurrency(value string) (string, error) {
 }
 
 func (s *Store) loadSourceHoldings(ctx context.Context, portfolioID string) ([]domain.HoldingView, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT l.id,i.symbol,COALESCE(i.description,''),l.quantity,l.currency,l.unit_cost,l.cost_basis,a.broker,l.acquisition_date FROM lots l JOIN instruments i ON i.id = l.instrument_id LEFT JOIN accounts a ON a.id = l.account_id AND a.portfolio_id = l.portfolio_id WHERE l.portfolio_id = ? AND l.lifecycle = 'active' ORDER BY l.id`, portfolioID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT l.id,l.instrument_id,i.symbol,COALESCE(i.description,''),i.exchange,l.quantity,l.currency,l.unit_cost,l.cost_basis,a.broker,l.acquisition_date FROM lots l JOIN instruments i ON i.id = l.instrument_id LEFT JOIN accounts a ON a.id = l.account_id AND a.portfolio_id = l.portfolio_id WHERE l.portfolio_id = ? AND l.lifecycle = 'active' ORDER BY l.id`, portfolioID)
 	if err != nil {
 		return nil, err
 	}
@@ -180,10 +180,13 @@ func (s *Store) loadSourceHoldings(ctx context.Context, portfolioID string) ([]d
 	holdings := []domain.HoldingView{}
 	for rows.Next() {
 		var source sourceHolding
-		if err := rows.Scan(&source.lotID, &source.symbol, &source.description, &source.quantity, &source.currency, &source.unitCost, &source.costBasis, &source.broker, &source.acquisitionDate); err != nil {
+		if err := rows.Scan(&source.lotID, &source.instrumentID, &source.symbol, &source.description, &source.exchange, &source.quantity, &source.currency, &source.unitCost, &source.costBasis, &source.broker, &source.acquisitionDate); err != nil {
 			return nil, err
 		}
-		holding := domain.HoldingView{LotID: source.lotID, Symbol: source.symbol, Description: source.description, Quantity: source.quantity, Currency: source.currency, Freshness: domain.Freshness{Status: domain.Missing}, DataQuality: []string{}}
+		holding := domain.HoldingView{LotID: source.lotID, InstrumentID: source.instrumentID, Symbol: source.symbol, Description: source.description, Quantity: source.quantity, Currency: source.currency, Freshness: domain.Freshness{Status: domain.Missing}, DataQuality: []string{}}
+		if source.exchange.Valid && strings.TrimSpace(source.exchange.String) != "" {
+			holding.Exchange = stringPointer(source.exchange.String)
+		}
 		if source.unitCost.Valid {
 			holding.UnitCost = stringPointer(source.unitCost.String)
 		}
