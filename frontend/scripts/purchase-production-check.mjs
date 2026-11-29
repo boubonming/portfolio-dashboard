@@ -95,6 +95,18 @@ async function checkModalGeometry(label) {
   }
   return geometry
 }
+async function checkEditablePurchaseGeometry(label) {
+  const geometry = await evaluate('(() => { const dialog = document.querySelector("[role=dialog]"); if (!dialog) return null; const selectors = ["#purchase-holding", "#purchase-quantity", "#purchase-unit-cost", "#purchase-date"]; const controls = selectors.map((selector) => { const node = document.querySelector(selector); if (!node) return null; const rect = node.getBoundingClientRect(); return { selector, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height, disabled: Boolean(node.disabled) }; }).filter(Boolean); const summary = [...dialog.querySelectorAll("h3")].find((node) => node.textContent?.trim() === "Using this investment"); const summaryRect = summary?.parentElement?.getBoundingClientRect(); return { controls, summary: summaryRect ? { left: summaryRect.left, right: summaryRect.right, top: summaryRect.top, bottom: summaryRect.bottom, width: summaryRect.width, height: summaryRect.height } : null, viewport: innerWidth }; })()')
+  assert.ok(geometry, `${label} editable form is missing`)
+  assert.equal(geometry.controls.length, 4, `${label} editable controls are incomplete: ${JSON.stringify(geometry)}`)
+  assert.ok(geometry.summary, `${label} selected investment summary is missing: ${JSON.stringify(geometry)}`)
+  for (const control of [...geometry.controls, geometry.summary]) {
+    assert.ok(control.width > 0 && control.height > 0, `${label} element is not measurable: ${JSON.stringify(geometry)}`)
+    assert.ok(control.left >= -1 && control.right <= geometry.viewport + 1, `${label} element exceeds viewport: ${JSON.stringify(geometry)}`)
+  }
+  assert.ok(geometry.controls.every((control) => !control.disabled), `${label} controls are not editable: ${JSON.stringify(geometry)}`)
+  return geometry
+}
 async function chooseHolding() {
   await focusControl('Investment already held')
   await keyPress('ArrowDown')
@@ -132,16 +144,14 @@ for (const width of [1280, 320]) {
   await waitFor('Boolean([...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Add purchase"))')
   await activateButton('Add purchase')
   await chooseHolding()
+  const editableGeometry = await checkEditablePurchaseGeometry(`${width}px editable purchase`)
   await typeControl('Quantity (units)', '-1')
   await activateButton('Save purchase')
   await waitFor('Boolean(document.body.textContent?.includes("Enter a quantity greater than 0"))')
   assert.equal((await activeControl()).label, 'Quantity (units)')
   assert.equal((await evaluate('window.__purchase.requests.filter((request) => request.method === "POST").length')), 0)
   await typeControl('Quantity (units)', '1.5')
-  await command('Page.navigate', { url: `${appURL}?purchase-uncertain=${width}&purchase-read-failure=1&purchase-long-label=1` })
-  await waitFor('Boolean([...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Add purchase"))')
-  await activateButton('Add purchase')
-  await chooseHolding()
+  assert.deepEqual(await purchaseFields(), { selected: 'lot-api', quantity: '1.5', unitCost: '10.00', date: '' })
   await activateButton('Save purchase')
   await waitFor('Boolean(document.body.textContent?.includes("Network uncertainty"))')
   const uncertainControls = await evaluate('(() => ({ save: document.querySelector("[role=dialog] button[type=submit]")?.textContent?.trim() || "", quantityDisabled: Boolean(document.querySelector("#purchase-quantity")?.disabled), retry: [...document.querySelectorAll("[role=dialog] button")].find((node) => node.textContent?.trim() === "Retry same save")?.disabled ?? null }))()')
@@ -156,9 +166,14 @@ for (const width of [1280, 320]) {
   assert.deepEqual(await purchaseFields(), initialUncertainFields)
   const modalGeometry = await checkModalGeometry(`${width}px uncertain open modal`)
   await activateButton('Retry same save')
+  await waitFor('Boolean(document.body.textContent?.includes("Purchase confirmed on retry"))')
+  assert.equal(await evaluate('Boolean([...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "Retry same save"))'), false)
+  assert.equal(await evaluate('Boolean(document.body.textContent?.includes("Network uncertainty"))'), false)
   await waitFor('Boolean(document.body.textContent?.includes("Holdings could not be reloaded"))')
   const postBeforeReadRetry = await evaluate('window.__purchase.requests.filter((request) => request.method === "POST")')
   assert.equal(postBeforeReadRetry.length, 2)
+  assert.equal(postBeforeReadRetry[0].body, capture.requests[2].body)
+  assert.equal(postBeforeReadRetry[1].body, capture.requests[2].body)
   assert.equal(postBeforeReadRetry[0].body, postBeforeReadRetry[1].body)
   assert.equal(postBeforeReadRetry[0].idempotencyKey, postBeforeReadRetry[1].idempotencyKey)
   assert.equal(postBeforeReadRetry[0].ifMatch, postBeforeReadRetry[1].ifMatch)
@@ -169,7 +184,7 @@ for (const width of [1280, 320]) {
   const uncertainState = await checkViewport(`${width}px uncertain retry`)
   const requests = await evaluate('window.__purchase.requests')
   assert.equal(requests.filter((request) => request.method === 'POST').length, 2)
-  results.push({ width, discardState, uncertainState, modalGeometry, requests })
+  results.push({ width, discardState, uncertainState, editableGeometry, modalGeometry, requests })
 }
 console.log(JSON.stringify({ results }, null, 2))
 socket.close()

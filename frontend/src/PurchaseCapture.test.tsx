@@ -295,12 +295,19 @@ describe('Purchase full-App HTTP capture seam', () => {
     fireEvent.change(screen.getByLabelText('Unit cost (USD per unit)'), { target: { value: '10.00' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save purchase' }))
     await waitFor(() => expect(screen.getByText(/Network uncertainty/i)).toBeTruthy())
+    const pendingDialog = screen.getByRole('dialog')
+    expect((within(pendingDialog).getByRole('combobox', { name: 'Investment already held' }) as HTMLSelectElement).value).toBe('lot-api')
+    expect((within(pendingDialog).getByLabelText('Quantity (units)') as HTMLInputElement).value).toBe('1.5')
+    expect((within(pendingDialog).getByLabelText('Unit cost (USD per unit)') as HTMLInputElement).value).toBe('10.00')
+    expect((within(pendingDialog).getByLabelText('Quantity (units)') as HTMLInputElement).disabled).toBe(true)
+    expect((within(pendingDialog).getByLabelText('Unit cost (USD per unit)') as HTMLInputElement).disabled).toBe(true)
     const reportingCurrency = document.querySelector<HTMLSelectElement>('#currency')
     expect(reportingCurrency).toBeTruthy()
     fireEvent.change(reportingCurrency as HTMLSelectElement, { target: { value: 'SGD' } })
     await waitFor(() => expect(overviewCalls).toBe(2))
+    expect(resolveLoadingRead).toBeTypeOf('function')
     await act(async () => {
-      resolveLoadingRead?.(jsonResponse(recoveredOverviewSGD, 200, { ETag: '"portfolio-api-1"' }))
+      resolveLoadingRead!(jsonResponse(recoveredOverviewSGD, 200, { ETag: '"portfolio-api-1"' }))
       await Promise.resolve()
     })
     const returnedCurrency = document.querySelector<HTMLSelectElement>('#currency')
@@ -315,8 +322,10 @@ describe('Purchase full-App HTTP capture seam', () => {
     await waitFor(() => expect(screen.getByText(/confirmed on retry/i)).toBeTruthy())
     expect(overviewCalls).toBe(4)
     expect(posts[1]).toEqual(posts[0])
+    expect(document.querySelector(`[data-holding-lot-id="${capture.durable.new_lot_id}"]`)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Show recorded lot' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: 'Add purchase' }) as HTMLButtonElement).disabled).toBe(false)
     expect(fetchMock.mock.calls.filter(([input, callInit]) => String(input).endsWith('/holdings') && callInit?.method === 'POST')).toHaveLength(2)
-    expect(screen.getByRole('button', { name: 'Add purchase' })).toBeTruthy()
   })
 
   it('ignores a valid original App write when a replacement currency authority wins first', async () => {
@@ -357,16 +366,24 @@ describe('Purchase full-App HTTP capture seam', () => {
     expect(postCalls).toBe(1)
   })
 
-  it('ignores a valid original App read after a newer replacement overview settles last', async () => {
-    let resolvePost: ((response: Response) => void) | undefined
+  it('does not let a valid original App write regain authority after sign-out and replacement sign-in', async () => {
+    let overviewCalls = 0
     let postCalls = 0
+    let originalPostInit: RequestInit | undefined
+    let resolvePost: ((response: Response) => void) | undefined
+    const replacementOverview = { ...capture.overview_no_snapshot.body, holdings: capture.overview_no_snapshot.body.holdings.map((holding) => ({ ...holding, quantity: '9.750', unit_cost: '4.00', cost_basis: '39.000' })) }
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url.includes('/api/v1/auth/session')) return Promise.resolve(jsonResponse(session))
-      if (url.endsWith('/auth/logout')) return Promise.resolve(jsonResponse({}))
-      if (url.includes('/overview')) return Promise.resolve(jsonResponse(capture.overview_no_snapshot.body, 200, { ETag: capture.overview_no_snapshot.headers.ETag }))
+      if (url.endsWith('/auth/login')) return Promise.resolve(jsonResponse({ authenticated: true, csrf_token: 'replacement-csrf', expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString() }))
+      if (url.endsWith('/auth/logout')) return Promise.resolve(jsonResponse({ authenticated: false }))
+      if (url.includes('/overview')) {
+        overviewCalls += 1
+        return Promise.resolve(jsonResponse(overviewCalls === 1 ? capture.overview_no_snapshot.body : replacementOverview, 200, { ETag: `"portfolio-api-${overviewCalls - 1}"` }))
+      }
       if (url.endsWith('/holdings') && init?.method === 'POST') {
         postCalls += 1
+        originalPostInit = init
         return new Promise<Response>((resolve) => { resolvePost = resolve })
       }
       if (url.includes('/market-data')) return Promise.resolve(jsonResponse({ portfolio_id: 'portfolio-api', etag: '"capture-market-1"', providers: [], instruments: [] }))
@@ -382,20 +399,41 @@ describe('Purchase full-App HTTP capture seam', () => {
     fireEvent.change(screen.getByLabelText('Unit cost (USD per unit)'), { target: { value: '10.00' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save purchase' }))
     await waitFor(() => expect(postCalls).toBe(1))
+    const originalPost = fetchMock.mock.calls.find(([input, callInit]) => String(input).endsWith('/holdings') && callInit?.method === 'POST')
+    const originalKey = new Headers(originalPost?.[1]?.headers as HeadersInit).get('Idempotency-Key')
+    expect(originalPostInit?.signal && (originalPostInit.signal as AbortSignal).aborted).toBe(false)
+    expect(originalPost?.[1]?.body).toBe(capture.requests[2].body)
+    expect(originalKey).toMatch(/^[0-9a-f]{32}$/)
+    expect(JSON.parse(String(originalPost?.[1]?.body))).toEqual(expect.objectContaining({ instrument: { instrument_id: 'instrument-api' }, quantity: '1.5', unit_cost: '10.00', cost_basis: '15.00', currency: 'USD' }))
+    expect(capture.create.body.holding).toEqual(expect.objectContaining({ instrument_id: 'instrument-api', quantity: '1.5', unit_cost: '10.00', cost_basis: '15.00', currency: 'USD' }))
+
     const signOut = document.querySelector<HTMLButtonElement>('.sign-out')
     expect(signOut).toBeTruthy()
     fireEvent.click(signOut as HTMLButtonElement)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in' })).toBeTruthy())
-    const post = fetchMock.mock.calls.find(([input, callInit]) => String(input).endsWith('/holdings') && callInit?.method === 'POST')
-    const key = new Headers(post?.[1]?.headers as HeadersInit).get('Idempotency-Key')
-    const requestBody = JSON.parse(String(post?.[1]?.body))
-    expect(requestBody).toEqual(expect.objectContaining({ instrument: { instrument_id: 'instrument-api' }, quantity: '1.5', unit_cost: '10.00', cost_basis: '15.00', currency: 'USD' }))
-    expect(capture.create.body.holding).toEqual(expect.objectContaining({ instrument_id: requestBody.instrument.instrument_id, quantity: requestBody.quantity, unit_cost: requestBody.unit_cost, cost_basis: requestBody.cost_basis, currency: requestBody.currency }))
+    expect(originalPostInit?.signal && (originalPostInit.signal as AbortSignal).aborted).toBe(true)
+    expect(screen.queryByText(/Purchase recorded|Network uncertainty|Holdings changed/i)).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'replacement-user' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'fixture-only-value' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    await waitFor(() => expect(screen.getByText('9.750')).toBeTruthy())
+    expect(screen.getByText('FIX')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add purchase' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Investment already held' }), { target: { value: 'lot-api' } })
+    fireEvent.change(screen.getByLabelText('Quantity (units)'), { target: { value: '2.25' } })
+    fireEvent.change(screen.getByLabelText('Unit cost (USD per unit)'), { target: { value: '4.00' } })
+    expect((screen.getByRole('button', { name: 'Save purchase' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByLabelText('Quantity (units)') as HTMLInputElement).value).toBe('2.25')
+    expect((screen.getByLabelText('Unit cost (USD per unit)') as HTMLInputElement).value).toBe('4.00')
+
     await act(async () => {
-      resolvePost?.(jsonResponse({ ...capture.create.body, idempotency_key: key }, 201, { ...capture.create.headers, ETag: '"portfolio-api-1"' }))
+      resolvePost?.(jsonResponse({ ...capture.create.body, idempotency_key: originalKey }, 201, { ...capture.create.headers, ETag: '"portfolio-api-1"' }))
       await Promise.resolve()
     })
-    expect(screen.getByRole('heading', { name: 'Sign in' })).toBeTruthy()
+    await act(async () => { await Promise.resolve(); await new Promise((resolve) => setTimeout(resolve, 0)) })
+    expect(screen.getByText('9.750')).toBeTruthy()
+    expect((screen.getByLabelText('Quantity (units)') as HTMLInputElement).value).toBe('2.25')
     expect(screen.queryByText(/Purchase recorded|Network uncertainty|Holdings changed/i)).toBeNull()
     expect(postCalls).toBe(1)
   })
@@ -441,14 +479,19 @@ describe('Purchase full-App HTTP capture seam', () => {
 
   it('ignores a valid original App read after a newer replacement overview settles last', async () => {
     let overviewCalls = 0
+    let originalReadInit: RequestInit | undefined
     let resolveOriginalRead: ((response: Response) => void) | undefined
+    const originalOverview = { ...capture.overview_no_snapshot.body, reporting_currency: 'SGD' }
     const replacementOverview = { ...capture.overview_no_snapshot.body, reporting_currency: 'JPY', holdings: capture.overview_no_snapshot.body.holdings.map((holding) => ({ ...holding, quantity: '8.500', unit_cost: '3.00', cost_basis: '25.500' })) }
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url.includes('/api/v1/auth/session')) return Promise.resolve(jsonResponse(session))
       if (url.includes('/overview')) {
         overviewCalls += 1
-        if (overviewCalls === 2) return new Promise<Response>((resolve) => { resolveOriginalRead = resolve })
+        if (overviewCalls === 2) {
+          originalReadInit = init
+          return new Promise<Response>((resolve) => { resolveOriginalRead = resolve })
+        }
         return Promise.resolve(jsonResponse(overviewCalls === 1 ? capture.overview_no_snapshot.body : replacementOverview, 200, { ETag: `"portfolio-api-${overviewCalls - 1}"` }))
       }
       if (url.includes('/market-data')) return Promise.resolve(jsonResponse({ portfolio_id: 'portfolio-api', etag: '"capture-market-1"', providers: [], instruments: [] }))
@@ -460,13 +503,20 @@ describe('Purchase full-App HTTP capture seam', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Add purchase' })).toBeTruthy())
     fireEvent.change(document.querySelector<HTMLSelectElement>('#currency') as HTMLSelectElement, { target: { value: 'SGD' } })
     await waitFor(() => expect(overviewCalls).toBe(2))
+    expect(originalReadInit?.signal && (originalReadInit.signal as AbortSignal).aborted).toBe(false)
     fireEvent.change(document.querySelector<HTMLSelectElement>('#currency') as HTMLSelectElement, { target: { value: 'JPY' } })
     await waitFor(() => expect(overviewCalls).toBe(3))
     await waitFor(() => expect(screen.getByText('8.500')).toBeTruthy())
-    await act(async () => { resolveOriginalRead?.(jsonResponse(capture.overview_no_snapshot.body, 200, { ETag: '"portfolio-api-1"' })); await Promise.resolve() })
+    expect(originalReadInit?.signal && (originalReadInit.signal as AbortSignal).aborted).toBe(true)
+    expect(originalOverview.portfolio.id).toBe('portfolio-api')
+    expect(originalOverview.reporting_currency).toBe('SGD')
+    expect(originalOverview.holdings[0]).toEqual(expect.objectContaining({ lot_id: 'lot-api', instrument_id: 'instrument-api', quantity: '0.125', currency: 'USD' }))
+    await act(async () => { resolveOriginalRead?.(jsonResponse(originalOverview, 200, { ETag: '"portfolio-api-1"' })); await Promise.resolve() })
     await act(async () => { await Promise.resolve(); await new Promise((resolve) => setTimeout(resolve, 0)) })
     expect(screen.getByText('8.500')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Add purchase' })).toBeTruthy()
+    expect(screen.getByText('FIX')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Add purchase' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.queryByText(/Invalid portfolio overview|stale portfolio scope/i)).toBeNull()
     expect(fetchMock.mock.calls.filter(([input, init]) => String(input).endsWith('/holdings') && init?.method === 'POST')).toHaveLength(0)
     expect(overviewCalls).toBe(3)
   })
