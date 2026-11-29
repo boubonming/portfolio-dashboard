@@ -19,10 +19,15 @@
   let originalKey = ''
   const uncertain = new URLSearchParams(location.search).has('purchase-uncertain')
   const readFailure = new URLSearchParams(location.search).has('purchase-read-failure')
-  const overview = () => recorded && afterOverview ? afterOverview : noSnapshotOverview || ({
-    portfolio: { id: portfolioID, name: 'Synthetic Purchase Portfolio', default_reporting_currency: 'MYR' }, reporting_currency: 'MYR',
-    snapshot: { state: 'no_snapshot', complete: false, subtotals: [] }, holdings: [baseHolding],
-  })
+  const longLabels = new URLSearchParams(location.search).has('purchase-long-label')
+  const overview = () => {
+    const source = recorded && afterOverview ? afterOverview : noSnapshotOverview || ({
+      portfolio: { id: portfolioID, name: 'Synthetic Purchase Portfolio', default_reporting_currency: 'MYR' }, reporting_currency: 'MYR',
+      snapshot: { state: 'no_snapshot', complete: false, subtotals: [] }, holdings: [baseHolding],
+    })
+    if (!longLabels) return source
+    return { ...source, holdings: source.holdings.map((holding) => ({ ...holding, description: 'A contract-valid investment label with a deliberately long description for narrow modal wrapping and reachable controls' })) }
+  }
   const response = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
   const capturedReceiptForKey = (key) => capturedReceipt ? { ...capturedReceipt, idempotency_key: key } : null
   const realFetch = window.fetch.bind(window)

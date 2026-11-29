@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -46,17 +47,31 @@ type purchaseHTTPRequest struct {
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
+type purchaseLotObservation struct {
+	ID           string `json:"id"`
+	InstrumentID string `json:"instrument_id"`
+	Quantity     string `json:"quantity"`
+	UnitCost     string `json:"unit_cost"`
+	CostBasis    string `json:"cost_basis"`
+	Currency     string `json:"currency"`
+	CreatedAt    string `json:"created_at"`
+	RemovedAt    string `json:"removed_at"`
+}
+
 type purchaseDurableState struct {
-	ExistingLotID       string `json:"existing_lot_id"`
-	ExistingLotQuantity string `json:"existing_lot_quantity"`
-	NewLotID            string `json:"new_lot_id"`
-	LotCount            int    `json:"lot_count"`
-	AuditCount          int    `json:"audit_count"`
-	ActivityCount       int    `json:"activity_count"`
-	ReceiptCount        int    `json:"receipt_count"`
-	PortfolioRevision   int    `json:"portfolio_revision"`
-	ReplayBodyEqual     bool   `json:"replay_body_equal"`
-	ReplayETagEqual     bool   `json:"replay_etag_equal"`
+	ExistingLotID        string                 `json:"existing_lot_id"`
+	ExistingLotQuantity  string                 `json:"existing_lot_quantity"`
+	ExistingLotBefore    purchaseLotObservation `json:"existing_lot_before"`
+	ExistingLotAfter     purchaseLotObservation `json:"existing_lot_after"`
+	ExistingLotUnchanged bool                   `json:"existing_lot_unchanged"`
+	NewLotID             string                 `json:"new_lot_id"`
+	LotCount             int                    `json:"lot_count"`
+	AuditCount           int                    `json:"audit_count"`
+	ActivityCount        int                    `json:"activity_count"`
+	ReceiptCount         int                    `json:"receipt_count"`
+	PortfolioRevision    int                    `json:"portfolio_revision"`
+	ReplayBodyEqual      bool                   `json:"replay_body_equal"`
+	ReplayETagEqual      bool                   `json:"replay_etag_equal"`
 }
 
 func TestPurchaseRealSQLiteHTTPCapturesDecodeAndReplayInvariants(t *testing.T) {
@@ -139,6 +154,19 @@ func TestPurchaseRealSQLiteHTTPCapturesDecodeAndReplayInvariants(t *testing.T) {
 		return captureResponse(response)
 	}
 
+	observeExistingLot := func() purchaseLotObservation {
+		var observation purchaseLotObservation
+		var removedAt sql.NullString
+		if err := database.DB.QueryRow(`SELECT id,instrument_id,quantity,unit_cost,cost_basis,currency,created_at,removed_at FROM lots WHERE id=?`, "lot-api").Scan(&observation.ID, &observation.InstrumentID, &observation.Quantity, &observation.UnitCost, &observation.CostBasis, &observation.Currency, &observation.CreatedAt, &removedAt); err != nil {
+			t.Fatal(err)
+		}
+		if removedAt.Valid {
+			observation.RemovedAt = removedAt.String
+		}
+		return observation
+	}
+
+	existingBefore := observeExistingLot()
 	noSnapshot := doRequest(http.MethodGet, "/api/v1/portfolios/portfolio-api/overview?currency=MYR", "", "", "")
 	if noSnapshot.Status != http.StatusOK || noSnapshot.Headers["ETag"] != `"portfolio-api-0"` {
 		t.Fatalf("no-snapshot capture=%+v", noSnapshot)
@@ -195,6 +223,10 @@ func TestPurchaseRealSQLiteHTTPCapturesDecodeAndReplayInvariants(t *testing.T) {
 	if replay.Status != http.StatusCreated || string(replay.Body) != string(create.Body) || replay.Headers["ETag"] != create.Headers["ETag"] {
 		t.Fatalf("replay capture=%+v create=%+v", replay, create)
 	}
+	existingAfter := observeExistingLot()
+	if existingAfter != existingBefore {
+		t.Fatalf("original lot changed across create/replay: before=%+v after=%+v", existingBefore, existingAfter)
+	}
 	after := doRequest(http.MethodGet, "/api/v1/portfolios/portfolio-api/overview?currency=MYR", "", "", "")
 	if after.Status != http.StatusOK {
 		t.Fatalf("after overview=%+v", after)
@@ -217,8 +249,11 @@ func TestPurchaseRealSQLiteHTTPCapturesDecodeAndReplayInvariants(t *testing.T) {
 	}
 
 	var durable purchaseDurableState
-	durable.ExistingLotID = "lot-api"
-	durable.ExistingLotQuantity = "0.125"
+	durable.ExistingLotID = existingBefore.ID
+	durable.ExistingLotQuantity = existingBefore.Quantity
+	durable.ExistingLotBefore = existingBefore
+	durable.ExistingLotAfter = existingAfter
+	durable.ExistingLotUnchanged = existingBefore == existingAfter
 	durable.NewLotID = receipt.Holding.HoldingID
 	for query, destination := range map[string]*int{
 		`SELECT COUNT(*) FROM lots WHERE portfolio_id=?`:                                                &durable.LotCount,
